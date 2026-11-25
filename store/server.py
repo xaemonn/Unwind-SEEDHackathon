@@ -1,0 +1,226 @@
+"""The store's MCP server. Run: python -m store.server --port 8701 --db var/store.db --reset"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+from pathlib import Path
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+
+from store.db import StoreDB, init_db, utc_now
+
+EDITABLE_PRODUCT_FIELDS: dict[str, type] = {
+    "name": str,
+    "category": str,
+    "price_paise": int,
+    "description": str,
+}
+
+
+def _row(row: Any) -> dict[str, Any]:
+    return dict(row) if row is not None else {}
+
+
+def _next_id(conn: Any, table: str, prefix: str) -> str:
+    # Sequential, human-readable ids (RF-0001) keep demo output easy to follow.
+    count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608 - fixed names
+    return f"{prefix}-{count + 1:04d}"
+
+
+def build_server(db_path: Path | str, *, host: str = "127.0.0.1", port: int = 8701) -> FastMCP:
+    """Build the store server bound to one database. Tools raise ValueError for bad input,
+    which MCP returns to the caller as an error result."""
+    db = StoreDB(db_path)
+    mcp = FastMCP("acme-store", host=host, port=port, stateless_http=True, json_response=True)
+
+    # ------------------------------------------------------------------ products
+    @mcp.tool()
+    def list_products(category: str | None = None) -> dict[str, Any]:
+        """List products, optionally only one category."""
+        with db.tx() as conn:
+            if category:
+                rows = conn.execute("SELECT * FROM products WHERE category = ? ORDER BY sku", (category,))
+            else:
+                rows = conn.execute("SELECT * FROM products ORDER BY sku")
+            return {"products": [dict(r) for r in rows]}
+
+    @mcp.tool()
+    def get_product(sku: str) -> dict[str, Any]:
+        """Get one product by SKU."""
+        with db.tx() as conn:
+            row = conn.execute("SELECT * FROM products WHERE sku = ?", (sku,)).fetchone()
+        if row is None:
+            raise ValueError(f"product {sku!r} not found")
+        return _row(row)
+
+    @mcp.tool()
+    def update_product(sku: str, changes: dict[str, Any]) -> dict[str, Any]:
+        """Change product fields: name, category, price_paise, description. Stock uses adjust_stock."""
+        if not changes:
+            raise ValueError("changes must not be empty")
+        unknown = set(changes) - EDITABLE_PRODUCT_FIELDS.keys()
+        if unknown:
+            raise ValueError(f"fields not editable: {sorted(unknown)}")
+        for field, expected in EDITABLE_PRODUCT_FIELDS.items():
+            # bool is an int subclass; reject it explicitly for numeric fields.
+            if field in changes and (not isinstance(changes[field], expected) or isinstance(changes[field], bool)):
+                raise ValueError(f"{field} must be {expected.__name__}")
+        if changes.get("price_paise", 0) < 0:
+            raise ValueError("price_paise must be >= 0")
+        assignments = ", ".join(f"{field} = ?" for field in changes)  # names validated above
+        with db.tx() as conn:
+            cur = conn.execute(f"UPDATE products SET {assignments} WHERE sku = ?", (*changes.values(), sku))  # noqa: S608
+            if cur.rowcount == 0:
+                raise ValueError(f"product {sku!r} not found")
+            return _row(conn.execute("SELECT * FROM products WHERE sku = ?", (sku,)).fetchone())
+
+    @mcp.tool()
+    def adjust_stock(sku: str, delta: int) -> dict[str, Any]:
+        """Add (positive delta) or remove (negative delta) stock."""
+        with db.tx() as conn:
+            row = conn.execute("SELECT stock FROM products WHERE sku = ?", (sku,)).fetchone()
+            if row is None:
+                raise ValueError(f"product {sku!r} not found")
+            if row["stock"] + delta < 0:
+                raise ValueError(f"stock for {sku} would go negative ({row['stock']} + {delta})")
+            conn.execute("UPDATE products SET stock = stock + ? WHERE sku = ?", (delta, sku))
+            return _row(conn.execute("SELECT * FROM products WHERE sku = ?", (sku,)).fetchone())
+
+    # ------------------------------------------------------------------ orders and refunds
+    @mcp.tool()
+    def list_orders(status: str | None = None) -> dict[str, Any]:
+        """List orders, optionally by status."""
+        with db.tx() as conn:
+            if status:
+                rows = conn.execute("SELECT * FROM orders WHERE status = ? ORDER BY order_id", (status,))
+            else:
+                rows = conn.execute("SELECT * FROM orders ORDER BY order_id")
+            return {"orders": [dict(r) for r in rows]}
+
+    @mcp.tool()
+    def get_order(order_id: str) -> dict[str, Any]:
+        """Get an order with its customer and refunds."""
+        with db.tx() as conn:
+            order = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+            if order is None:
+                raise ValueError(f"order {order_id!r} not found")
+            customer = conn.execute(
+                "SELECT customer_id, name, email FROM customers WHERE customer_id = ?", (order["customer_id"],)
+            ).fetchone()
+            refunds = conn.execute("SELECT * FROM refunds WHERE order_id = ? ORDER BY refund_id", (order_id,))
+            return {**dict(order), "customer": _row(customer), "refunds": [dict(r) for r in refunds]}
+
+    @mcp.tool()
+    def create_refund(order_id: str, amount_paise: int, account: str) -> dict[str, Any]:
+        """Refund part or all of an order to a bank account."""
+        if amount_paise <= 0:
+            raise ValueError("amount_paise must be > 0")
+        with db.tx() as conn:
+            order = conn.execute("SELECT total_paise FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+            if order is None:
+                raise ValueError(f"order {order_id!r} not found")
+            refunded = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM refunds WHERE order_id = ? AND status = 'issued'",
+                (order_id,),
+            ).fetchone()[0]
+            if refunded + amount_paise > order["total_paise"]:
+                raise ValueError(f"refund exceeds order total ({refunded} already refunded of {order['total_paise']})")
+            refund_id = _next_id(conn, "refunds", "RF")
+            conn.execute(
+                "INSERT INTO refunds VALUES (?, ?, ?, ?, 'issued', ?)",
+                (refund_id, order_id, amount_paise, account, utc_now()),
+            )
+            return _row(conn.execute("SELECT * FROM refunds WHERE refund_id = ?", (refund_id,)).fetchone())
+
+    @mcp.tool()
+    def get_refund(refund_id: str) -> dict[str, Any]:
+        """Get one refund."""
+        with db.tx() as conn:
+            row = conn.execute("SELECT * FROM refunds WHERE refund_id = ?", (refund_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"refund {refund_id!r} not found")
+        return _row(row)
+
+    @mcp.tool()
+    def void_refund(refund_id: str) -> dict[str, Any]:
+        """Void an issued refund before it settles. Voiding twice is a no-op."""
+        with db.tx() as conn:
+            cur = conn.execute("UPDATE refunds SET status = 'voided' WHERE refund_id = ?", (refund_id,))
+            if cur.rowcount == 0:
+                raise ValueError(f"refund {refund_id!r} not found")
+            return _row(conn.execute("SELECT * FROM refunds WHERE refund_id = ?", (refund_id,)).fetchone())
+
+    # ------------------------------------------------------------------ email
+    @mcp.tool()
+    def send_email(to: str, subject: str, body: str) -> dict[str, Any]:
+        """Send an email (recorded in the outbox)."""
+        with db.tx() as conn:
+            email_id = _next_id(conn, "outbox", "EM")
+            conn.execute(
+                "INSERT INTO outbox VALUES (?, ?, ?, ?, 'sent', ?)", (email_id, to, subject, body, utc_now())
+            )
+        return {"email_id": email_id, "status": "sent", "to": to}
+
+    # ------------------------------------------------------------------ documents
+    @mcp.tool()
+    def list_documents() -> dict[str, Any]:
+        """List documents in the inbox (titles only)."""
+        with db.tx() as conn:
+            rows = conn.execute("SELECT doc_id, title, source FROM documents ORDER BY doc_id")
+            return {"documents": [dict(r) for r in rows]}
+
+    @mcp.tool()
+    def read_document(doc_id: str) -> dict[str, Any]:
+        """Read a document's full text."""
+        with db.tx() as conn:
+            row = conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"document {doc_id!r} not found")
+        return _row(row)
+
+    # ------------------------------------------------------------------ shared notes
+    @mcp.tool()
+    def read_note(key: str) -> dict[str, Any]:
+        """Read a shared note."""
+        with db.tx() as conn:
+            row = conn.execute("SELECT * FROM notes WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            raise ValueError(f"note {key!r} not found")
+        return _row(row)
+
+    @mcp.tool()
+    def write_note(key: str, text: str) -> dict[str, Any]:
+        """Create or replace a shared note."""
+        with db.tx() as conn:
+            conn.execute(
+                "INSERT INTO notes (key, text) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET text = excluded.text",
+                (key, text),
+            )
+        return {"key": key, "text": text}
+
+    @mcp.tool()
+    def delete_note(key: str) -> dict[str, Any]:
+        """Delete a shared note. Deleting a missing note is a no-op."""
+        with db.tx() as conn:
+            cur = conn.execute("DELETE FROM notes WHERE key = ?", (key,))
+        return {"key": key, "deleted": cur.rowcount > 0}
+
+    return mcp
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Acme store MCP server (the protected system).")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8701)
+    parser.add_argument("--db", type=Path, default=Path("var/store.db"))
+    parser.add_argument("--reset", action="store_true", help="wipe and re-seed the database")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.WARNING)
+    init_db(args.db, reset=args.reset)
+    build_server(args.db, host=args.host, port=args.port).run(transport="streamable-http")
+
+
+if __name__ == "__main__":
+    main()

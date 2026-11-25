@@ -1,0 +1,104 @@
+"""Operator CLI.
+
+    python -m blast_radius.cli issue-key <agent>            new agent key + the hash for agents.toml
+    python -m blast_radius.cli verify-journal               offline check: file + public key only
+    python -m blast_radius.cli journal [--agent A]          recent entries
+    python -m blast_radius.cli onset <agent>                first untrusted input the agent read
+    python -m blast_radius.cli rollback <agent> [--from-seq N] [--dry-run]
+    python -m blast_radius.cli recovery <agent> [--from-seq N]
+    python -m blast_radius.cli exposure <agent> [--from-seq N]
+
+Online commands use BR_GATEWAY (default http://127.0.0.1:8700) and BR_OPERATOR_TOKEN.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import anyio
+
+from blast_radius import report
+from blast_radius.control_client import ControlClient, ControlError
+from blast_radius.identity import hash_key, new_key
+from blast_radius.journal import load_public_key, verify_journal
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="blast_radius.cli", description="Blast Radius operator CLI")
+    p.add_argument("--json", action="store_true", help="print raw JSON")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("issue-key", help="generate a key for an agent")
+    s.add_argument("agent")
+
+    s = sub.add_parser("verify-journal", help="verify the journal offline")
+    s.add_argument("--journal", type=Path, default=Path("var/journal.db"))
+    s.add_argument("--public-key", type=Path, default=Path("var/journal_signing_key.pub.pem"))
+
+    s = sub.add_parser("journal", help="list journal entries")
+    s.add_argument("--agent")
+    s.add_argument("--since", type=int, default=1)
+    s.add_argument("--limit", type=int, default=100)
+
+    s = sub.add_parser("onset", help="first untrusted input an agent read")
+    s.add_argument("agent")
+
+    for name in ("rollback", "recovery", "exposure"):
+        s = sub.add_parser(name)
+        s.add_argument("agent")
+        s.add_argument("--from-seq", type=int, help="default: the agent's first untrusted read")
+        if name == "rollback":
+            s.add_argument("--dry-run", action="store_true")
+    return p
+
+
+async def _online(args: argparse.Namespace) -> Any:
+    token = os.environ.get("BR_OPERATOR_TOKEN")
+    if not token:
+        raise SystemExit("set BR_OPERATOR_TOKEN to use the control API")
+    async with ControlClient(os.environ.get("BR_GATEWAY", "http://127.0.0.1:8700"), token) as client:
+        if args.command == "journal":
+            data = await client.journal(agent=args.agent, since=args.since, limit=args.limit)
+            return data, report.journal(data)
+        if args.command == "onset":
+            seq = await client.onset(args.agent)
+            return {"agent": args.agent, "onset_seq": seq}, f"{args.agent}: first untrusted read at #{seq}" if seq else "none"
+        if args.command == "rollback":
+            data = await client.rollback(args.agent, args.from_seq, dry_run=args.dry_run)
+            return data, report.rollback(data)
+        if args.command == "recovery":
+            data = await client.recovery(args.agent, args.from_seq)
+            return data, report.recovery(data)
+        if args.command == "exposure":
+            data = await client.exposure(args.agent, args.from_seq)
+            return data, report.exposure(data, args.agent)
+    raise AssertionError(args.command)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command == "issue-key":
+        key = new_key()
+        print(f"key for {args.agent} (give this to the agent, store nowhere else):\n  {key}")
+        print(f"add to config/agents.toml:\n  [agents.{args.agent}]\n  key_sha256 = \"{hash_key(key)}\"")
+        return 0
+    if args.command == "verify-journal":
+        result = verify_journal(args.journal, load_public_key(args.public_key))
+        print(json.dumps(result.to_dict(), indent=2) if args.json else report.verify(result.to_dict()))
+        return 0 if result.ok else 1
+    try:
+        data, text = anyio.run(_online, args)
+    except ControlError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    print(json.dumps(data, indent=2) if args.json else text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

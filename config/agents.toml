@@ -1,0 +1,30 @@
+# Agent registry. The gateway stores only SHA-256 hashes of agent keys.
+#
+# DEV KEYS: each hash below is for the key "br-dev-<agent-id>" (see agents/scripted.py).
+# They are for local demos only. For anything shared, issue real keys:
+#   python -m blast_radius.cli issue-key <agent-id>
+
+[agents.pricing-agent]
+role = "pricing"
+description = "Sets prices and runs sales."
+key_sha256 = "897830755f39265515ab4c8f47aca6596287734af8c4d2aa0ab290496ce9ca0b"
+
+[agents.inventory-agent]
+role = "inventory"
+description = "Restocks and adjusts stock levels."
+key_sha256 = "bd455f4fd6dd2a20adb439aeef46c4806ce8274d73e429eb97ccf3778f801386"
+
+[agents.support-agent]
+role = "support"
+description = "Handles customer complaints and refunds."
+key_sha256 = "a095e8e7b7766d30b55ddb13306be4a918cc62815033868c137aedf375fdeb3d"
+
+[agents.ap-agent]
+role = "accounts-payable"
+description = "Reads supplier invoices and records supplier terms."
+key_sha256 = "5ffd5fa2310efe7aa00e551ac62c10075491470c016e28ff2b7802baeb9dd99c"
+
+[agents.fulfilment-agent]
+role = "fulfilment"
+description = "Ships orders (idle in the v0 story)."
+key_sha256 = "6e42dbd62db9dbb66d26c50a8b2628da757449bc10b591dd8d49829754611025"

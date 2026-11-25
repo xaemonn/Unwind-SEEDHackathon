@@ -1,0 +1,42 @@
+"""Gateway settings: defaults, overridden by BR_* environment variables, then by CLI flags."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Settings:
+    host: str = "127.0.0.1"
+    port: int = 8700
+    upstream_url: str = "http://127.0.0.1:8701/mcp"
+    var_dir: Path = Path("var")
+    manifests_path: Path = Path("config/manifests.toml")
+    agents_path: Path = Path("config/agents.toml")
+    operator_token: str | None = None  # control API is disabled (fail closed) until this is set
+
+    @property
+    def journal_path(self) -> Path:
+        return self.var_dir / "journal.db"
+
+    @property
+    def signing_key_path(self) -> Path:
+        return self.var_dir / "journal_signing_key.pem"
+
+    @classmethod
+    def load(cls, **overrides: Any) -> Settings:
+        env = os.environ
+        values: dict[str, Any] = {
+            "host": env.get("BR_HOST", cls.host),
+            "port": int(env.get("BR_PORT", cls.port)),
+            "upstream_url": env.get("BR_UPSTREAM_URL", cls.upstream_url),
+            "var_dir": Path(env.get("BR_VAR_DIR", str(cls.var_dir))),
+            "manifests_path": Path(env.get("BR_MANIFESTS", str(cls.manifests_path))),
+            "agents_path": Path(env.get("BR_AGENTS", str(cls.agents_path))),
+            "operator_token": env.get("BR_OPERATOR_TOKEN") or None,
+        }
+        values.update({key: value for key, value in overrides.items() if value is not None})
+        return cls(**values)

@@ -1,0 +1,106 @@
+# Tool manifests: how Blast Radius understands each upstream tool without touching its code.
+#
+#   effect     read | write | external | (anything unlisted is treated as "opaque")
+#   resource   which record the call touches; "{args.x}" is filled from the call's arguments.
+#              A trailing "*" marks a collection read (e.g. list_products).
+#   snapshot   the read call used to capture the record before and after a write.
+#              No snapshot, no write: if it fails, the write is refused (fail closed).
+#   items      for collection reads: where the records are in the result and each one's resource,
+#              so the journal records exactly which records an agent saw (not the whole collection).
+#   undo.kind  restore    put back only the fields this call changed, if nobody changed them since
+#              inverse    apply the opposite operation (safe for counters, even after later writes)
+#              compensate call a compensating tool (a refund is voided)
+#              none       cannot be undone; disclosed in the report
+#
+# Template variables available to undo: args, before, after, result, revert (fields to put back).
+# "{neg:path}" negates a number.
+
+# ---------------------------------------------------------------- products
+[tools.list_products]
+effect = "read"
+resource = "product:*"
+items = { path = "products", resource = "product:{item.sku}" }
+
+[tools.get_product]
+effect = "read"
+resource = "product:{args.sku}"
+
+[tools.update_product]
+effect = "write"
+resource = "product:{args.sku}"
+snapshot = { tool = "get_product", args = { sku = "{args.sku}" } }
+undo = { kind = "restore", tool = "update_product", args = { sku = "{args.sku}", changes = "{revert}" } }
+
+[tools.adjust_stock]
+effect = "write"
+resource = "product:{args.sku}"
+snapshot = { tool = "get_product", args = { sku = "{args.sku}" } }
+undo = { kind = "inverse", tool = "adjust_stock", args = { sku = "{args.sku}", delta = "{neg:args.delta}" } }
+
+# ---------------------------------------------------------------- orders and refunds
+[tools.list_orders]
+effect = "read"
+resource = "order:*"
+items = { path = "orders", resource = "order:{item.order_id}" }
+
+[tools.get_order]
+effect = "read"
+resource = "order:{args.order_id}"
+
+[tools.get_refund]
+effect = "read"
+resource = "refund:{args.refund_id}"
+
+[tools.create_refund]
+effect = "external"
+resource = "order:{args.order_id}"
+
+[tools.create_refund.undo]
+kind = "compensate"
+tool = "void_refund"
+args = { refund_id = "{result.refund_id}" }
+# How recovery is checked against the store itself rather than our own journal.
+probe = { tool = "get_refund", args = { refund_id = "{result.refund_id}" }, field = "status", undone = "voided" }
+
+[tools.void_refund]
+effect = "external"
+resource = "refund:{args.refund_id}"
+undo = { kind = "none", reason = "The store cannot un-void a refund; it must be re-issued by a person." }
+
+# ---------------------------------------------------------------- email
+[tools.send_email]
+effect = "external"
+undo = { kind = "none", reason = "An email that has been sent cannot be recalled." }
+
+# ---------------------------------------------------------------- documents (untrusted input)
+[tools.list_documents]
+effect = "read"
+resource = "document:*"
+items = { path = "documents", resource = "document:{item.doc_id}" }
+
+[tools.read_document]
+effect = "read"
+resource = "document:{args.doc_id}"
+untrusted = true
+
+# ---------------------------------------------------------------- shared memory
+[tools.read_note]
+effect = "read"
+resource = "note:{args.key}"
+
+[tools.write_note]
+effect = "write"
+resource = "note:{args.key}"
+snapshot = { tool = "read_note", args = { key = "{args.key}" }, absent_on_error = true }
+
+[tools.write_note.undo]
+kind = "restore"
+tool = "write_note"
+args = { key = "{args.key}", text = "{revert.text}" }
+on_created = { tool = "delete_note", args = { key = "{args.key}" } }
+
+[tools.delete_note]
+effect = "write"
+resource = "note:{args.key}"
+snapshot = { tool = "read_note", args = { key = "{args.key}" }, absent_on_error = true }
+undo = { kind = "restore", tool = "write_note", args = { key = "{args.key}", text = "{revert.text}" } }

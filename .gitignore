@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+# Runtime state: journals, store databases and the journal signing key.
+var/
+*.db
+*.db-wal
+*.db-shm
+*.pem
+.ruff_cache/

@@ -1,0 +1,239 @@
+"""The gateway process: an MCP endpoint for agents and a control API for operators.
+
+    agents    ->  POST /mcp            (Authorization: Bearer <agent key>)
+    operators ->  /control/...         (X-Operator-Token: <BR_OPERATOR_TOKEN>)
+
+Run: python -m blast_radius.server --upstream-url http://127.0.0.1:8701/mcp
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hmac
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import mcp.types as types
+import uvicorn
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from starlette.applications import Starlette
+from starlette.datastructures import Headers
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
+
+from blast_radius.config import Settings
+from blast_radius.core import GatewayCore
+from blast_radius.identity import AgentRegistry
+from blast_radius.journal import Journal, JournalSigner, public_path, verify_journal
+from blast_radius.manifest import ManifestSet
+from blast_radius.rollback import RollbackEngine
+from blast_radius.upstream import McpUpstream, connect_http
+
+log = logging.getLogger("blast_radius")
+
+UPSTREAM_CONNECT_ATTEMPTS = 20
+UPSTREAM_RETRY_SECONDS = 0.5
+
+
+class _AgentMcpEndpoint:
+    """ASGI app: rejects requests without a known agent key before MCP ever sees them."""
+
+    def __init__(self, registry: AgentRegistry, session_manager: StreamableHTTPSessionManager) -> None:
+        self._registry = registry
+        self._sessions = session_manager
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self._registry.authenticate(Headers(scope=scope).get("authorization")) is None:
+            await JSONResponse({"error": "unknown or missing agent key"}, status_code=401)(scope, receive, send)
+            return
+        await self._sessions.handle_request(scope, receive, send)
+
+
+@asynccontextmanager
+async def _connect_upstream_with_retry(url: str) -> AsyncIterator[McpUpstream]:
+    """The store may still be starting; retry briefly rather than failing the whole gateway."""
+    last_error: Exception | None = None
+    for _ in range(UPSTREAM_CONNECT_ATTEMPTS):
+        stack = AsyncExitStack()
+        try:
+            upstream = await stack.enter_async_context(connect_http(url))
+        except Exception as exc:  # connection refused, DNS, handshake...
+            await stack.aclose()
+            last_error = exc
+            await asyncio.sleep(UPSTREAM_RETRY_SECONDS)
+            continue
+        async with stack:
+            yield upstream
+        return
+    raise RuntimeError(f"could not connect to upstream MCP server at {url}: {last_error}")
+
+
+def create_app(settings: Settings) -> Starlette:
+    registry = AgentRegistry.from_toml(settings.agents_path)
+    manifests = ManifestSet.from_toml(settings.manifests_path)
+    journal = Journal(settings.journal_path, JournalSigner.load_or_create(settings.signing_key_path))
+    services: dict[str, Any] = {}  # filled in by the lifespan once the upstream is connected
+
+    def core() -> GatewayCore:
+        return services["core"]
+
+    def engine() -> RollbackEngine:
+        return services["engine"]
+
+    # ------------------------------------------------------------------ MCP endpoint for agents
+    mcp_server: Server = Server("blast-radius-gateway")
+
+    def calling_agent() -> str:
+        request = mcp_server.request_context.request
+        headers = getattr(request, "headers", None)
+        identity = registry.authenticate(headers.get("authorization") if headers else None)
+        if identity is None:  # the ASGI layer already checked; this guards against misrouting
+            raise PermissionError("unknown or missing agent key")
+        return identity.id
+
+    @mcp_server.list_tools()
+    async def list_tools() -> list[types.Tool]:
+        return await core().list_tools(calling_agent())
+
+    @mcp_server.call_tool(validate_input=False)  # the upstream validates its own inputs
+    async def call_tool(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
+        outcome = await core().call_tool(calling_agent(), name, arguments or {})
+        return outcome.result.raw
+
+    session_manager = StreamableHTTPSessionManager(app=mcp_server, stateless=True, json_response=True)
+
+    # ------------------------------------------------------------------ control API for operators
+    Handler = Callable[[Request], Awaitable[Response]]
+
+    def operator_only(handler: Handler) -> Handler:
+        async def wrapped(request: Request) -> Response:
+            if not settings.operator_token:
+                return JSONResponse({"error": "control API disabled: set BR_OPERATOR_TOKEN"}, status_code=503)
+            presented = request.headers.get("x-operator-token", "")
+            if not hmac.compare_digest(presented.encode(), settings.operator_token.encode()):
+                return JSONResponse({"error": "bad operator token"}, status_code=401)
+            try:
+                return await handler(request)
+            except (_BadRequest, ValueError) as exc:  # ValueError covers malformed JSON and bad int params
+                return JSONResponse({"error": str(exc)}, status_code=400)
+        return wrapped
+
+    async def target_params(request: Request) -> tuple[str, int]:
+        body = await request.json() if request.method == "POST" else dict(request.query_params)
+        if not isinstance(body, dict):
+            raise _BadRequest("expected a JSON object")
+        agent = body.get("agent")
+        if not isinstance(agent, str) or registry.get(agent) is None:
+            raise _BadRequest(f"unknown agent {agent!r}")
+        raw_from = body.get("from_seq")
+        if raw_from is None:
+            onset = engine().suggest_onset(agent)
+            raw_from = onset if onset is not None else 1
+        try:
+            from_seq = int(raw_from)
+        except (TypeError, ValueError):
+            raise _BadRequest("from_seq must be an integer") from None
+        if from_seq < 1:
+            raise _BadRequest("from_seq must be >= 1")
+        return agent, from_seq
+
+    async def health(_: Request) -> Response:
+        seq, head = journal.head()
+        return JSONResponse({"ok": "core" in services, "journal_head_seq": seq, "journal_head_hash": head})
+
+    async def public_key(_: Request) -> Response:
+        return PlainTextResponse(public_path(settings.signing_key_path).read_text())
+
+    @operator_only
+    async def list_journal(request: Request) -> Response:
+        q = request.query_params
+        entries = journal.entries(
+            agent=q.get("agent") or None,
+            since_seq=int(q.get("since", 1)),
+            limit=min(int(q.get("limit", 200)), 5000),
+        )
+        return JSONResponse([e.to_dict() for e in entries])
+
+    @operator_only
+    async def verify(_: Request) -> Response:
+        return JSONResponse(verify_journal(settings.journal_path, journal.public_key).to_dict())
+
+    @operator_only
+    async def onset(request: Request) -> Response:
+        agent = request.query_params.get("agent", "")
+        if registry.get(agent) is None:
+            raise _BadRequest(f"unknown agent {agent!r}")
+        return JSONResponse({"agent": agent, "onset_seq": engine().suggest_onset(agent)})
+
+    @operator_only
+    async def rollback(request: Request) -> Response:
+        agent, from_seq = await target_params(request)
+        body = await request.json()
+        report = await engine().rollback(agent, from_seq, dry_run=bool(body.get("dry_run", False)))
+        return JSONResponse(report.to_dict())
+
+    @operator_only
+    async def recovery(request: Request) -> Response:
+        agent, from_seq = await target_params(request)
+        return JSONResponse((await engine().verify_recovery(agent, from_seq)).to_dict())
+
+    @operator_only
+    async def exposure(request: Request) -> Response:
+        agent, from_seq = await target_params(request)
+        return JSONResponse([vars(x) for x in engine().exposure(agent, from_seq)])
+
+    @asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        try:
+            async with _connect_upstream_with_retry(settings.upstream_url) as upstream:
+                services["core"] = GatewayCore(journal, manifests, upstream)
+                services["engine"] = RollbackEngine(services["core"])
+                async with session_manager.run():
+                    log.warning("gateway ready on http://%s:%s/mcp -> %s", settings.host, settings.port, settings.upstream_url)
+                    yield
+        finally:
+            journal.close()
+
+    return Starlette(
+        routes=[
+            Route("/mcp", endpoint=_AgentMcpEndpoint(registry, session_manager), methods=["GET", "POST", "DELETE"]),
+            Route("/control/health", health),
+            Route("/control/public-key", public_key),
+            Route("/control/journal", list_journal),
+            Route("/control/verify", verify),
+            Route("/control/onset", onset),
+            Route("/control/rollback", rollback, methods=["POST"]),
+            Route("/control/recovery", recovery, methods=["POST"]),
+            Route("/control/exposure", exposure, methods=["POST"]),
+        ],
+        lifespan=lifespan,
+    )
+
+
+class _BadRequest(ValueError):
+    pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Blast Radius gateway.")
+    parser.add_argument("--host")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--upstream-url")
+    parser.add_argument("--var-dir", type=Path)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    settings = Settings.load(host=args.host, port=args.port, upstream_url=args.upstream_url, var_dir=args.var_dir)
+    if not settings.operator_token:
+        log.warning("BR_OPERATOR_TOKEN is not set: the control API (rollback, journal) is disabled")
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

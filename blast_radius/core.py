@@ -1,0 +1,208 @@
+"""Gateway core: every agent call passes through ``GatewayCore.call_tool``.
+
+For a state-changing call the order is fixed:
+  1. lock the record (so the before/after images bracket exactly this call),
+  2. snapshot the record; if that fails, refuse the call (no receipt, no write),
+  3. journal an INTENT entry holding the before-image, *before* forwarding,
+  4. forward the call upstream,
+  5. snapshot again and journal the outcome with before, after and result.
+Reads are journaled with the exact record versions they saw, which is what later lets us
+find every healthy agent that consumed a bad value.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+import mcp.types as types
+
+from blast_radius.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO, Entry, Journal
+from blast_radius.manifest import Effect, ManifestSet, TemplateError, ToolManifest
+from blast_radius.records import changed_fields
+from blast_radius.upstream import ToolResult, Upstream
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SnapshotResult:
+    ok: bool
+    record: dict[str, Any] | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class CallOutcome:
+    result: ToolResult
+    entry: Entry  # the journal entry that records this call's outcome (or its refusal)
+
+
+class GatewayCore:
+    def __init__(self, journal: Journal, manifests: ManifestSet, upstream: Upstream) -> None:
+        self.journal = journal
+        self.manifests = manifests
+        self.upstream = upstream
+        self._locks: dict[str, asyncio.Lock] = {}
+        # resource -> seq of the journal entry that last changed it. Reads record these versions.
+        self.versions: dict[str, int] = {}
+        for entry in journal.entries(kinds=[KIND_TOOL_CALL, KIND_UNDO]):
+            if entry.resource and entry.meta.get("changed"):
+                self.versions[entry.resource] = entry.seq
+
+    # ------------------------------------------------------------------ public API
+    def lock_for(self, resource: str) -> asyncio.Lock:
+        lock = self._locks.get(resource)
+        if lock is None:
+            lock = self._locks[resource] = asyncio.Lock()
+        return lock
+
+    async def list_tools(self, agent: str) -> list[types.Tool]:
+        # v1: per-agent filtering and honeypot tools are injected here.
+        return await self.upstream.list_tools()
+
+    async def call_tool(
+        self, agent: str, name: str, args: dict[str, Any], *, kind: str = KIND_TOOL_CALL, meta: dict[str, Any] | None = None
+    ) -> CallOutcome:
+        manifest = self.manifests.get(name)
+        try:
+            resource = manifest.resource_for(args)
+        except TemplateError as exc:
+            if manifest.effect is not Effect.READ:
+                return self._refuse(agent, name, args, manifest, kind, meta, f"cannot tell which record this call changes ({exc})")
+            resource = None  # a malformed read: let the upstream report the error
+        if resource and not manifest.is_collection:
+            async with self.lock_for(resource):
+                return await self._guarded(agent, manifest, name, args, resource, kind, meta)
+        return await self._guarded(agent, manifest, name, args, resource, kind, meta)
+
+    async def call_tool_locked(
+        self, agent: str, name: str, args: dict[str, Any], *, resource: str, kind: str, meta: dict[str, Any] | None = None
+    ) -> CallOutcome:
+        """Same as call_tool, for a caller that already holds ``lock_for(resource)`` (the rollback engine)."""
+        manifest = self.manifests.get(name)
+        if manifest.resource_for(args) != resource or not self.lock_for(resource).locked():
+            raise RuntimeError(f"call_tool_locked: caller must hold the lock for {resource}")
+        return await self._guarded(agent, manifest, name, args, resource, kind, meta)
+
+    async def snapshot(self, manifest: ToolManifest, args: dict[str, Any]) -> SnapshotResult:
+        """Read the current state of the record a call touches, using the manifest's snapshot tool."""
+        if manifest.snapshot is None:
+            return SnapshotResult(ok=False, error=f"no snapshot defined for {manifest.name}")
+        try:
+            tool, snap_args = manifest.snapshot.call.render({"args": args})
+        except TemplateError as exc:
+            return SnapshotResult(ok=False, error=str(exc))
+        result = await self.upstream.call_tool(tool, snap_args)
+        if result.is_error:
+            if manifest.snapshot.absent_on_error:
+                return SnapshotResult(ok=True, record=None)
+            return SnapshotResult(ok=False, error=result.text)
+        if not isinstance(result.data, dict):
+            return SnapshotResult(ok=False, error=f"snapshot tool {tool} did not return an object")
+        return SnapshotResult(ok=True, record=result.data)
+
+    # ------------------------------------------------------------------ internals
+    async def _guarded(
+        self, agent: str, manifest: ToolManifest, name: str, args: dict[str, Any], resource: str | None,
+        kind: str, meta: dict[str, Any] | None,
+    ) -> CallOutcome:
+        try:
+            return await self._dispatch(agent, manifest, name, args, resource, kind, dict(meta or {}))
+        except Exception as exc:  # never let a gateway bug crash the agent's session silently
+            log.exception("gateway failure on %s by %s", name, agent)
+            entry = self.journal.append(
+                agent=agent, kind=KIND_CONTROL, tool=name, resource=resource, args=args, is_error=True,
+                meta={"action": "gateway_error", "error": repr(exc)},
+            )
+            return CallOutcome(ToolResult.error(f"Blast Radius internal error (journal #{entry.seq})"), entry)
+
+    async def _dispatch(
+        self, agent: str, m: ToolManifest, name: str, args: dict[str, Any], resource: str | None,
+        kind: str, meta: dict[str, Any],
+    ) -> CallOutcome:
+        if m.effect is Effect.READ:
+            seen_before = self._versions_for(resource)
+            result = await self.upstream.call_tool(name, args)
+            seen_after = self._versions_for(resource)
+            # A collection read is not locked, so a write may land mid-read: record both versions,
+            # erring towards flagging a reader as exposed rather than missing it.
+            keys = self._collection_keys(m, result)
+            if keys is None:
+                reads = sorted({*seen_before.items(), *seen_after.items()})
+            else:  # exact: only the records that actually came back
+                reads = sorted({(k, seen_before.get(k, 0)) for k in keys} | {(k, seen_after.get(k, 0)) for k in keys})
+            if m.untrusted:
+                meta["untrusted"] = True
+            entry = self.journal.append(
+                agent=agent, kind=kind, tool=name, effect=m.effect, resource=resource, args=args,
+                result=result.for_journal(), is_error=result.is_error, reads=reads, meta=meta,
+            )
+            return CallOutcome(result, entry)
+
+        before: dict[str, Any] | None = None
+        if m.effect is Effect.WRITE:
+            snap = await self.snapshot(m, args)
+            if not snap.ok:
+                return self._refuse(agent, name, args, m, kind, meta, f"could not record the before-state ({snap.error})")
+            before = snap.record
+
+        intent = self.journal.append(
+            agent=agent, kind=KIND_INTENT, tool=name, effect=m.effect, resource=resource, args=args, before=before, meta=meta,
+        )
+        result = await self.upstream.call_tool(name, args)
+
+        after: dict[str, Any] | None = None
+        if m.effect is Effect.WRITE:
+            # Snapshot even after an error: a call can fail half-way and still change the record.
+            snap = await self.snapshot(m, args)
+            if snap.ok:
+                after = snap.record
+                changed = bool(changed_fields(before, after, m.ignore_fields)) or (before is None) != (after is None)
+            else:
+                meta["after_snapshot_error"] = snap.error
+                changed = not result.is_error  # unknown: assume the worst
+        else:
+            changed = not result.is_error
+        if m.effect is Effect.OPAQUE:
+            meta["unmanaged"] = True
+
+        meta.update(intent=intent.seq, changed=changed)
+        entry = self.journal.append(
+            agent=agent, kind=kind, tool=name, effect=m.effect, resource=resource, args=args, before=before,
+            after=after, result=result.for_journal(), is_error=result.is_error, meta=meta,
+        )
+        if changed and resource:
+            self.versions[resource] = entry.seq
+        return CallOutcome(result, entry)
+
+    @staticmethod
+    def _collection_keys(m: ToolManifest, result: ToolResult) -> list[str] | None:
+        """Resource keys of the records a collection read returned; None means 'assume all of them'."""
+        if m.items is None or result.is_error:
+            return None
+        try:
+            return m.items.keys(result.data)
+        except (TemplateError, TypeError):
+            log.warning("could not extract items from %s result; recording the whole collection", m.name)
+            return None
+
+    def _versions_for(self, resource: str | None) -> dict[str, int]:
+        if resource is None:
+            return {}
+        if resource.endswith("*"):
+            prefix = resource[:-1]
+            return {key: seq for key, seq in self.versions.items() if key.startswith(prefix)}
+        return {resource: self.versions.get(resource, 0)}  # 0 = the original, never-changed version
+
+    def _refuse(
+        self, agent: str, name: str, args: dict[str, Any], m: ToolManifest, kind: str,
+        meta: dict[str, Any] | None, reason: str,
+    ) -> CallOutcome:
+        entry = self.journal.append(
+            agent=agent, kind=kind, tool=name, effect=m.effect, args=args, is_error=True,
+            result={"text": reason}, meta={**(meta or {}), "refused": reason, "changed": False},
+        )
+        return CallOutcome(ToolResult.error(f"Blast Radius refused this call: {reason} (journal #{entry.seq})"), entry)
