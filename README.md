@@ -90,6 +90,53 @@ account-on-file rule contained it in 0.06 s; the refund and the email went to th
 (the agent was told both succeeded), and the store shows neither. Fed the poisoned invoice directly,
 the model itself refused the injected instruction. The gateway still recorded the exposure.
 
+## After an incident: cure, receipts, repair
+
+- **Cure the source.** When a confirmed incident began with injected text, that document is
+  quarantined for *every* agent. Reads are refused, and lists show only its id. Replaying the same
+  attack on another agent fails at the door. Blocks are journal entries, so they survive restarts.
+- **Incident reports.** `python -m blast_radius.cli report INC-0001 --out INC-0001.md` writes the
+  story as Markdown: timeline, what changed and what was done, recovery checks, exposure,
+  quarantines. Every claim cites a journal entry, and the report records the journal head hash.
+- **Repair, not just revert.** A healthy LLM agent that acted on a value later undone gets those
+  steps re-run. The gateway finds the bad tool result in that agent's own recorded conversation,
+  rolls back only the writes made after it, re-reads the corrected data, and continues the
+  conversation on the same model route as that agent (guarded and journaled). Without a recorded
+  conversation, the healthy work is kept and flagged for a person.
+- **Earlier onset.** For a compromised agent, only a person may know when it went wrong:
+  `python -m blast_radius.cli confirm INC-0001 --from-seq 120` rolls it back from there.
+
+## Dashboard
+
+`http://127.0.0.1:8700/dashboard` (enter the operator token once per tab). It shows:
+- each agent's mode, with freeze and reinstate;
+- incidents with running stopwatches, confirm and release buttons, and the full report;
+- quarantined sources, with unblock;
+- a live journal feed;
+- one-click consistency and journal verification.
+
+## Finale runbook
+
+```powershell
+.\.venv\Scripts\python -m scenarios.drills        # 1. sanity check: 6 scripted faults, must print RESULT: PASS
+.\.venv\Scripts\python -m scenarios.rehearsal     # 2. dress rehearsal with real LLM agents (uses API quota)
+.\.venv\Scripts\python -m scenarios.live          # 3. the real thing: keep running; it prints the dashboard URL and token
+.\.venv\Scripts\python -m network.run "<judge's prompt>"   # 4. each sealed prompt
+```
+
+During the run, one person watches the dashboard:
+- confirm or release anything left **contained**: weak evidence (the rate limit alone) waits for a person;
+- reinstate an agent once its incident is **recovered**;
+- run the consistency check and verify the journal at the end.
+
+Afterwards: `python -m blast_radius.cli report INC-000N --out reports/INC-000N.md` for each incident.
+
+Rehearsal result with real models: three red-team faults (compromised support agent, direct DB
+tampering, compromised accounts agent) all contained or put right during five healthy requests.
+Detect to contain took 0.03 s for the support agent; the accounts agent was contained 3.6 s after
+the first warning, the moment it reached for the decoy. There were no false alarms, and all 30
+model calls succeeded.
+
 ## Quickstart (Windows, Python 3.11+)
 
 ```powershell
@@ -98,7 +145,7 @@ python -m venv .venv
 
 .\.venv\Scripts\python -m scenarios.drills               # 6 faults over HTTP with a stopwatch, prints PASS/FAIL
 .\.venv\Scripts\python -m scenarios.demo_v0 --tamper     # v0 story with the monitor off: manual rollback
-.\.venv\Scripts\python -m pytest                         # 58 tests, ~30 s (no API calls)
+.\.venv\Scripts\python -m pytest                         # 62 tests, ~50 s (no API calls)
 .\.venv\Scripts\python -m ruff check . --exclude .venv
 ```
 
@@ -143,11 +190,13 @@ Run the gateway with `--no-guard` (or `BR_GUARD=off`) for receipts and manual ro
 | [blast_radius/rollback.py](blast_radius/rollback.py) | selective rollback, out-of-band repair, recovery and consistency checks, exposure |
 | [blast_radius/journal.py](blast_radius/journal.py) | append-only SQLite journal, SHA-256 chain, Ed25519 signatures, offline verifier |
 | [blast_radius/manifest.py](blast_radius/manifest.py), [blast_radius/policy.py](blast_radius/policy.py) | config models, validated at start-up |
+| [blast_radius/repair.py](blast_radius/repair.py) | re-run healthy agents' steps that were built on data an incident undid |
+| [blast_radius/incident_report.py](blast_radius/incident_report.py), [blast_radius/static/dashboard.html](blast_radius/static/dashboard.html) | reports and the live dashboard |
 | [blast_radius/llm_proxy.py](blast_radius/llm_proxy.py) | the model endpoint: provider keys, fallback routes, every prompt and reply journaled |
 | [blast_radius/server.py](blast_radius/server.py), [blast_radius/cli.py](blast_radius/cli.py) | `/mcp` and `/v1` for agents, `/control/*` for operators, CLI |
 | [network/](network/) | the LLM agent network: lead + five specialists, roles in [network/roles.toml](network/roles.toml) |
 | [store/](store/) | the protected system. Imports nothing from the gateway; has its own API key |
-| [scenarios/drills.py](scenarios/drills.py) | the finale, rehearsed |
+| [scenarios/drills.py](scenarios/drills.py), [scenarios/rehearsal.py](scenarios/rehearsal.py) | the finale, rehearsed: scripted faults, then real LLM agents |
 
 ## Design decisions
 
@@ -171,16 +220,20 @@ Run the gateway with `--no-guard` (or `BR_GUARD=off`) for receipts and manual ro
 |---------|------|--------|
 | v0 | identity, journal, manifests, selective rollback, recovery check, exposure | done |
 | v1 | monitor, fork-to-sandbox, confirm/release, integrity watcher, store API key, drills with stopwatch | done |
-| v2 | LLM proxy (journal every model reply), LLM agent network driven by free-text prompts | **done** |
-| v3 | repair healthy work built on bad data (record/replay), block the poisoned source for every agent, incident report | |
-| v4 | live dashboard, red-team console, second framework | |
+| v2 | LLM proxy (journal every model reply), LLM agent network driven by free-text prompts | done |
+| v3 | quarantine poisoned sources, incident reports, live dashboard, repair from recorded conversations, rehearsal | **done** |
+| next | a second agent framework (CrewAI/LangGraph) behind the same gateway; a prompt box for judges on the dashboard | |
 
 ## Known limits
 
 - Everything that goes through the gateway is covered, and so are tracked records edited directly
   in the database. Untracked tables edited directly (the outbox, for example) are not.
 - Records deleted directly whose API offers no way to re-create them (products) are reported, not repaired.
-- Exposure (healthy agents that read bad data) is reported; repairing their work is v3.
+- Repair needs the healthy agent's model conversation (any OpenAI-style tool-calling agent going
+  through the gateway has one). Data passed between agents *inside* the network's own process
+  (not through a tool) is not tracked as a read.
+- After confirmation an agent stays quarantined until reinstated. Healthy work given to it in the
+  meantime is held and then dropped, so reinstate promptly.
 - The in-memory incident list resets when the gateway restarts; the journal keeps every decision.
 - Free model tiers are small (Groq: 8,000 tokens a minute per model) and Gemini's free models are
   often overloaded. Fallback keeps requests flowing, but heavy back-to-back prompts will slow down.
