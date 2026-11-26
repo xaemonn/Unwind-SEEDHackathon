@@ -36,6 +36,8 @@ class Sandbox:
         upstream: Upstream,
         snapshot: Snapshotter,
         fake_results: Mapping[str, dict[str, Any]] | None = None,
+        blocked_read: Callable[[str, str | None], ToolResult | None] | None = None,
+        redact: Callable[[ToolManifest, ToolResult], ToolResult] | None = None,
     ) -> None:
         self.agent = agent
         self.incident_id = incident_id
@@ -43,6 +45,8 @@ class Sandbox:
         self._upstream = upstream
         self._snapshot = snapshot
         self._fake_results = dict(fake_results or {})
+        self._blocked_read = blocked_read or (lambda name, resource: None)
+        self._redact = redact or (lambda m, result: result)
         self.overlay: dict[str, dict[str, Any] | None] = {}  # resource -> record (None = deleted)
         self.held: list[Entry] = []
         self._counter = 0
@@ -55,11 +59,14 @@ class Sandbox:
 
     async def _read(self, name: str, args: dict[str, Any], m: ToolManifest, meta: dict[str, Any]) -> tuple[ToolResult, Entry]:
         resource = _resource(m, args)
-        if resource and not m.is_collection and m.returns_record and resource in self.overlay:
+        quarantined = self._blocked_read(name, resource)
+        if quarantined is not None:
+            result = quarantined
+        elif resource and not m.is_collection and m.returns_record and resource in self.overlay:
             record = self.overlay[resource]
             result = ToolResult.of(record) if record is not None else ToolResult.error(f"Error executing tool {name}: not found")
         else:
-            result = await self._upstream.call_tool(name, args)
+            result = self._redact(m, await self._upstream.call_tool(name, args))
             if m.items and self.overlay and not result.is_error:
                 result = self._patch_collection(m, result)
         entry = self._journal.append(

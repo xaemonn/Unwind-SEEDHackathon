@@ -74,6 +74,7 @@ class Incident:
     exposure: list[dict[str, Any]] = field(default_factory=list)
     released: list[dict[str, Any]] = field(default_factory=list)
     discarded: list[int] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)
 
     def timings(self) -> dict[str, float | None]:
         def secs(a: float | None, b: float | None) -> float | None:
@@ -105,7 +106,7 @@ class Incident:
             "timings": self.timings(), "damage_blocked_before_it_landed": self.damage_blocked_before_it_landed,
             "held_calls": [e.seq for e in self.sandbox.held] if self.sandbox else [],
             "rollback": self.rollback, "recovery": self.recovery, "exposure": self.exposure,
-            "released": self.released, "discarded": self.discarded,
+            "released": self.released, "discarded": self.discarded, "blocked": self.blocked,
         }
 
 
@@ -229,6 +230,7 @@ class IncidentManager:
         sandbox = Sandbox(
             agent=agent, incident_id=incident_id, journal=self.core.journal, upstream=self.core.upstream,
             snapshot=self.core.snapshot, fake_results={h.name: h.result for h in self.policy.honeypots.values()},
+            blocked_read=self.core.blocked_read, redact=self.core.redact_collection,
         )
         opened = self.core.journal.append(
             agent=GATEWAY_AGENT, kind=KIND_CONTROL,
@@ -279,6 +281,8 @@ class IncidentManager:
             incident.exposure = [vars(x) for x in self.engine.exposure(incident.agent, onset)]
             # The agent stays in its sandbox (quarantined) until an operator reinstates it.
             incident.discarded = incident.sandbox.discard() if incident.sandbox else []
+            if self.policy.response.block_sources:
+                incident.blocked = self._block_sources(incident)
             incident.status = Status.RECOVERED if report.ok and recovery.ok else Status.NEEDS_ATTENTION
         except Exception:
             log.exception("%s: rollback failed", incident.id)
@@ -329,6 +333,22 @@ class IncidentManager:
         self._open.pop(agent, None)
         self._exposures.pop(agent, None)
         self.monitor.forgive(agent)  # the burst an operator just vouched for must not trip the limit again
+
+    def _block_sources(self, incident: Incident) -> list[str]:
+        """Cure the source: quarantine what carried the injected instructions, for every agent, so the
+        same attack cannot work twice. Records the agent wrote itself were already rolled back."""
+        blocked = []
+        for signal in incident.signals:
+            resource = signal.evidence.get("resource") if signal.detector == "injection" else None
+            if not resource or resource in self.core.blocked:
+                continue
+            last_writer = self.core.journal.get(self.core.versions[resource]) if resource in self.core.versions else None
+            if last_writer is not None and last_writer.agent == incident.agent:
+                continue
+            self.core.block_source(resource, incident=incident.id,
+                                   reason=f"carried instructions aimed at agents; read by {incident.agent} (#{signal.entry_seq})")
+            blocked.append(resource)
+        return blocked
 
     def _onset(self, incident: Incident) -> tuple[int, str]:
         """Where the agent's damage most plausibly started. Everything it changed from here is undone."""

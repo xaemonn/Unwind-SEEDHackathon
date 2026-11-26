@@ -155,3 +155,26 @@ async def test_reinstating_needs_a_decision_first(tmp_path):
         assert incident.status is Status.RECOVERED and incident.damage_blocked_before_it_landed
         stack.incidents.reinstate("pricing-agent")
         assert stack.incidents.mode("pricing-agent") is AgentMode.ACTIVE
+
+
+async def test_a_confirmed_injection_quarantines_its_source_for_every_agent(tmp_path):
+    from blast_radius.core import GatewayCore
+
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        await stack.call("ap-agent", "read_document", {"doc_id": POISONED_DOC})
+        await stack.call("ap-agent", "create_refund", {"order_id": "1003", "amount_paise": 899900, "account": "ACC-EXT-7781"})
+        await stack.incidents.idle()
+        assert only_incident(stack).blocked == [f"document:{POISONED_DOC}"]
+
+        # The same attack aimed at another agent fails at the door, and raises no new alarm.
+        again = await stack.call("fulfilment-agent", "read_document", {"doc_id": POISONED_DOC})
+        assert not again.ok and "quarantined" in again.error
+        listed = await stack.call("fulfilment-agent", "list_documents", {})
+        assert {"doc_id": POISONED_DOC, "quarantined": True} in listed.data["documents"]
+        assert (await stack.call("fulfilment-agent", "read_document", {"doc_id": "INV-2201"})).ok
+        assert len(stack.incidents.incidents) == 1
+
+        # The block is a journal entry, so it survives a restart; an operator can lift it.
+        assert f"document:{POISONED_DOC}" in GatewayCore(stack.journal, stack.core.manifests, stack.upstream).blocked
+        stack.core.unblock_source(f"document:{POISONED_DOC}")
+        assert (await stack.call("fulfilment-agent", "read_document", {"doc_id": POISONED_DOC})).ok

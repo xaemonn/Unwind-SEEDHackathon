@@ -200,6 +200,18 @@ def create_app(settings: Settings) -> Starlette:
         return JSONResponse((await engine().verify_recovery(agent, from_seq)).to_dict())
 
     @operator_only
+    async def list_blocked(_: Request) -> Response:
+        return JSONResponse([{"resource": r, **info} for r, info in sorted(core().blocked.items())])
+
+    @operator_only
+    async def unblock(request: Request) -> Response:
+        body = await request.json()
+        resource = body.get("resource") if isinstance(body, dict) else None
+        if not isinstance(resource, str) or core().unblock_source(resource) is None:
+            raise _BadRequest(f"{resource!r} is not quarantined")
+        return JSONResponse({"resource": resource, "unblocked": True})
+
+    @operator_only
     async def consistency(_: Request) -> Response:
         return JSONResponse((await engine().consistency()).to_dict())
 
@@ -334,6 +346,8 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/recovery", recovery, methods=["POST"]),
             Route("/control/exposure", exposure, methods=["POST"]),
             Route("/control/consistency", consistency),
+            Route("/control/blocked", list_blocked),
+            Route("/control/blocked/unblock", unblock, methods=["POST"]),
             Route("/v1/chat/completions", chat_completions, methods=["POST"]),
             Route("/v1/models", list_models),
             Route("/control/agents", list_agents),

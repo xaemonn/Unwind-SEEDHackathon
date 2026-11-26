@@ -93,6 +93,7 @@ class Response:
     confirm_at: Severity = Severity.CRITICAL
     confirm_detectors: int = 2
     confirm_repeats: int = 3
+    block_sources: bool = True  # quarantine what carried injected instructions, once an incident is confirmed
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,7 @@ class Policy:
             confirm_at=Severity.parse(r.get("confirm_at", "critical"), "response.confirm_at"),
             confirm_detectors=int(r.get("confirm_detectors", 2)),
             confirm_repeats=int(r.get("confirm_repeats", 3)),
+            block_sources=bool(r.get("block_sources", True)),
         )
         defaults = _limits(data.get("limits", {}), Limits(), "limits")
 

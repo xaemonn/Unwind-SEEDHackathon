@@ -51,6 +51,12 @@ class ControlClient:
     async def recovery(self, agent: str, from_seq: int | None = None) -> dict[str, Any]:
         return await self._request("POST", "/control/recovery", json={"agent": agent, "from_seq": from_seq})
 
+    async def blocked(self) -> list[dict[str, Any]]:
+        return await self._request("GET", "/control/blocked")
+
+    async def unblock(self, resource: str) -> dict[str, Any]:
+        return await self._request("POST", "/control/blocked/unblock", json={"resource": resource})
+
     async def consistency(self) -> dict[str, Any]:
         return await self._request("GET", "/control/consistency")
 

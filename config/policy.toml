@@ -5,6 +5,7 @@ contain_at = "high"        # an agent is forked into the sandbox at this severit
 confirm_at = "critical"    # an incident is confirmed and rolled back automatically at this severity...
 confirm_detectors = 2      # ...or when this many different detectors agree...
 confirm_repeats = 3        # ...or after this many high-or-worse signals. Anything weaker waits for an operator.
+block_sources = true       # once confirmed, quarantine what carried injected instructions, for every agent
 
 # Records changed outside the gateway (direct database edits). See [resources] in manifests.toml.
 [integrity]
