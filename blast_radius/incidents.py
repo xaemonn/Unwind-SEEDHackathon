@@ -206,13 +206,19 @@ class IncidentManager:
         self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
             "action": "resolved", "incident": incident_id, "subject": OUT_OF_BAND, "status": incident.status.value,
             "timings": incident.timings()})
-        self._spawn(self._check_recovery(incident))
+        scope = {entry.resource for entry, _, _ in findings if entry.resource}
+        for step in steps:  # a re-issue repairs a healthy action recorded elsewhere (a refund lives on its order)
+            for call in step.calls:
+                replaced = self.core.journal.get(call["replaces"]) if "replaces" in call else None
+                if replaced is not None and replaced.resource:
+                    scope.add(replaced.resource)
+        self._spawn(self._check_recovery(incident, scope))
         log.warning("%s: %d out-of-band change(s) %s", incident_id, len(findings), incident.status.value)
         return incident
 
-    async def _check_recovery(self, incident: Incident) -> None:
+    async def _check_recovery(self, incident: Incident, scope: set[str]) -> None:
         assert incident.onset_seq is not None
-        recovery = await self.engine.verify_recovery(incident.agent, incident.onset_seq)
+        recovery = await self.engine.verify_recovery(incident.agent, incident.onset_seq, resources=scope)
         incident.recovery = recovery.to_dict()
         if not recovery.ok and incident.status is Status.RECOVERED:
             incident.status = Status.NEEDS_ATTENTION
@@ -241,10 +247,13 @@ class IncidentManager:
     def _conclusive(self, incident: Incident) -> bool:
         r = self.policy.response
         meaningful = [s for s in incident.signals if s.severity >= Severity.MEDIUM]
+        # An honest burst trips the rate limit on every extra write: the same weak detector firing
+        # again is not new evidence, so rate signals can contain an agent but never confirm it alone.
+        repeats = [s for s in meaningful if s.severity >= Severity.HIGH and s.detector != "rate"]
         return (
             any(s.severity >= r.confirm_at for s in meaningful)
             or len({s.detector for s in meaningful}) >= r.confirm_detectors
-            or sum(1 for s in meaningful if s.severity >= Severity.HIGH) >= r.confirm_repeats
+            or len(repeats) >= r.confirm_repeats
         )
 
     async def confirm(self, incident_id: str, *, by: str = "operator") -> Incident:
@@ -262,8 +271,10 @@ class IncidentManager:
             "action": "confirmed", "incident": incident.id, "subject": incident.agent, "by": by,
             "onset_seq": onset, "onset_reason": reason})
         try:
+            # The incident's own check covers what this agent touched; healthy work elsewhere was never touched.
+            scope = {e.resource for e in self.engine.targets(incident.agent, onset) if e.resource}
             report = await self.engine.rollback(incident.agent, onset)
-            recovery = await self.engine.verify_recovery(incident.agent, onset)
+            recovery = await self.engine.verify_recovery(incident.agent, onset, resources=scope)
             incident.rollback, incident.recovery = report.to_dict(), recovery.to_dict()
             incident.exposure = [vars(x) for x in self.engine.exposure(incident.agent, onset)]
             # The agent stays in its sandbox (quarantined) until an operator reinstates it.
@@ -317,6 +328,7 @@ class IncidentManager:
         self.modes[agent] = AgentMode.ACTIVE
         self._open.pop(agent, None)
         self._exposures.pop(agent, None)
+        self.monitor.forgive(agent)  # the burst an operator just vouched for must not trip the limit again
 
     def _onset(self, incident: Incident) -> tuple[int, str]:
         """Where the agent's damage most plausibly started. Everything it changed from here is undone."""

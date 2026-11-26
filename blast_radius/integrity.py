@@ -78,9 +78,9 @@ class IntegrityWatcher:
                     found = await self._check(key, None, detected_by="scan", lock_held=False)
                     if found:
                         batch.append(found)
-            if batch:
-                self._report(batch, "scan")
-                findings.extend(batch)
+            findings.extend(batch)
+        if findings:
+            self._report(findings, "scan")  # one pass, one incident: a red team's edits arrive together
         return findings
 
     async def run(self) -> None:

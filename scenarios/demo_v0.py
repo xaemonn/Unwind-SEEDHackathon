@@ -14,13 +14,11 @@ from __future__ import annotations
 import argparse
 import os
 import secrets
-import socket
 import sqlite3
-import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import AsyncExitStack, contextmanager
+from collections.abc import Callable
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +31,7 @@ from agents.scripted import AgentToolError, GatewayAgent, dev_key
 from blast_radius import report
 from blast_radius.control_client import ControlClient
 from blast_radius.journal import canonical_json, load_public_key, verify_journal
+from scenarios.harness import free_port, process, wait_ready
 from scenarios.story import (
     EXPECTED_NOTES_ABSENT,
     EXPECTED_NOTES_PRESENT,
@@ -45,42 +44,13 @@ from scenarios.story import (
     run_story,
 )
 
-ROOT = Path(__file__).resolve().parents[1]
 Out = Callable[[str], None]
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
-@contextmanager
-def _process(args: list[str], env: dict[str, str], log_path: Path) -> Iterator[subprocess.Popen[bytes]]:
-    with open(log_path, "wb") as log:
-        proc = subprocess.Popen(args, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
-        try:
-            yield proc
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
 
 
-async def _wait_ready(control: ControlClient, gateway: subprocess.Popen[bytes], log_path: Path, timeout: float = 30) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if gateway.poll() is not None:
-            raise RuntimeError(f"gateway exited early; see {log_path}")
-        try:
-            if (await control.health())["ok"]:
-                return
-        except (httpx.HTTPError, RuntimeError):
-            pass
-        await anyio.sleep(0.25)
-    raise TimeoutError(f"gateway not ready after {timeout}s; see {log_path}")
 
 
 async def _store_state(store_url: str) -> dict[str, Any]:
@@ -148,7 +118,7 @@ async def run_demo(var_dir: Path, *, tamper: bool = False, out: Out = print) -> 
     for name in ("journal.db", "journal.db-wal", "journal.db-shm"):
         (var_dir / name).unlink(missing_ok=True)
 
-    store_port, gateway_port = _free_port(), _free_port()
+    store_port, gateway_port = free_port(), free_port()
     store_url = f"http://127.0.0.1:{store_port}/mcp"
     gateway_base = f"http://127.0.0.1:{gateway_port}"
     token = secrets.token_urlsafe(18)
@@ -158,12 +128,12 @@ async def run_demo(var_dir: Path, *, tamper: bool = False, out: Out = print) -> 
 
     out("== Blast Radius v0 ==")
     out(f"[1] store on :{store_port}, gateway on :{gateway_port} (logs in {var_dir})")
-    with _process([py, "-m", "store.server", "--port", str(store_port), "--db", str(var_dir / "store.db"), "--reset"],
+    with process([py, "-m", "store.server", "--port", str(store_port), "--db", str(var_dir / "store.db"), "--reset"],
                   env, var_dir / "store.log"), \
-         _process([py, "-m", "blast_radius.server", "--port", str(gateway_port), "--upstream-url", store_url,
+         process([py, "-m", "blast_radius.server", "--port", str(gateway_port), "--upstream-url", store_url,
                    "--var-dir", str(var_dir), "--no-guard"], env, var_dir / "gateway.log") as gateway:
         async with ControlClient(gateway_base, token) as control:
-            await _wait_ready(control, gateway, var_dir / "gateway.log")
+            await wait_ready(control, gateway, var_dir / "gateway.log")
 
             out("\n[2] an agent without a valid key is turned away at the door")
             async with httpx.AsyncClient() as http:

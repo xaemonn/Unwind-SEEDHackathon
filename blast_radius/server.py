@@ -197,6 +197,10 @@ def create_app(settings: Settings) -> Starlette:
         return JSONResponse((await engine().verify_recovery(agent, from_seq)).to_dict())
 
     @operator_only
+    async def consistency(_: Request) -> Response:
+        return JSONResponse((await engine().consistency()).to_dict())
+
+    @operator_only
     async def exposure(request: Request) -> Response:
         agent, from_seq = await target_params(request)
         return JSONResponse([vars(x) for x in engine().exposure(agent, from_seq)])
@@ -290,6 +294,7 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/rollback", rollback, methods=["POST"]),
             Route("/control/recovery", recovery, methods=["POST"]),
             Route("/control/exposure", exposure, methods=["POST"]),
+            Route("/control/consistency", consistency),
             Route("/control/agents", list_agents),
             Route("/control/agents/{agent}/{action}", agent_action, methods=["POST"]),
             Route("/control/incidents", list_incidents),

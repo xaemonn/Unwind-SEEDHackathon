@@ -50,6 +50,12 @@ class Monitor:
         self._real_writes: dict[str, deque[tuple[float, int]]] = defaultdict(deque)  # (ts, seq) of real changes
         self._spend: dict[tuple[str, str], deque[tuple[float, float]]] = defaultdict(deque)
 
+    def forgive(self, agent: str) -> None:
+        """An operator vouched for this agent (released or reinstated it): its rate window starts fresh.
+        Spend budgets are not reset: money already spent still counts."""
+        self._attempts.pop(agent, None)
+        self._real_writes.pop(agent, None)
+
     # ------------------------------------------------------------------ before the call
     async def before_call(
         self, agent: str, name: str, args: dict[str, Any], m: ToolManifest, *, task: str | None = None

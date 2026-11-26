@@ -58,6 +58,9 @@ async def test_notes_created_or_deleted_directly_are_reversed(tmp_path):
         stack.sql("DELETE FROM notes WHERE key = 'ap-status'")
         await stack.watcher.scan_once()
         assert stack.sql("SELECT key, text FROM notes ORDER BY key") == [("ap-status", "INV-2201 paid.")]
+        await stack.incidents.idle()
+        [incident] = out_of_band_incidents(stack)  # one scan pass, one incident
+        assert len(incident.signals) == 2 and incident.status is Status.RECOVERED, incident.recovery
 
 
 async def test_refunds_created_or_altered_directly_are_voided(tmp_path):

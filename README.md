@@ -1,46 +1,65 @@
 # Blast Radius
 
 A gateway that sits in front of a multi-agent system. Every agent action passes through it and is
-recorded with its before and after state in a signed, hash-chained journal. When one agent goes
-wrong, the gateway reverses that agent's damage field by field, leaves every healthy agent's work
-in place, and proves it did so. SEED Hackathon 2026, sub-theme 03: The Kill Switch.
+recorded with its before and after state in a signed, hash-chained journal. When an agent goes
+wrong it is forked into a sandbox on the first strong hint, so nothing more it does reaches the
+real system. Its earlier damage is reversed field by field, and every healthy agent's work stays
+in place. Changes made behind the gateway's back, straight into the database, are caught and put
+right too. SEED Hackathon 2026, sub-theme 03: The Kill Switch.
 
 ## How it works
 
 ```
- agents (each with its own key)          Blast Radius gateway                       protected system
- ------------------------------    ----------------------------------------    -------------------------
- pricing-agent   --MCP+Bearer-->   1. who is calling?   (key -> agent id)
- inventory-agent --MCP+Bearer-->   2. lock the record    (per resource)
- support-agent   --MCP+Bearer-->   3. snapshot BEFORE    (manifest: snapshot tool)  --MCP-->  store MCP server
- ap-agent        --MCP+Bearer-->   4. journal INTENT     (before anything happens)            (products, orders,
-                                   5. forward the call  -------------------------------------->  refunds, email,
-                                   6. snapshot AFTER, journal OUTCOME (signed, chained)          documents, notes)
-                                   reads: journal the exact record versions seen
- operator   --control API-->       rollback / recovery check / exposure / verify
+ agents (own key each)                 Blast Radius gateway                                   protected store
+ ---------------------   ----------------------------------------------------------   ----------------------------
+ pricing-agent   --MCP-->  identity -> monitor (allowlist, rules, budgets, rate,        (only the gateway holds its
+ inventory-agent --MCP-->              honeypots, tripwires, injected text)              API key: agents cannot go
+ support-agent   --MCP-->      |                                                         around)
+ ap-agent        --MCP-->      +-- contained? --> SANDBOX: writes emulated, money and
+ fulfilment-agent --MCP->      |                  email faked, every call held
+                               +-- else --> lock record, snapshot BEFORE, journal INTENT,
+                                            forward ----------------------------------->  products, orders, refunds,
+                                            snapshot AFTER, journal OUTCOME (signed)        email, documents, notes
+                   integrity watcher: scan + every read + every write vs. last known state  <-- direct DB edits
+ operator --control API-->  incidents: confirm (roll back) / release (replay held calls) / freeze / reinstate
 ```
 
-The protected system is never modified. Integration means pointing each agent's tool URL at the
-gateway and giving it a key. What the gateway knows about each tool lives in
-[config/manifests.toml](config/manifests.toml): which record it touches, how to snapshot it and how to undo it.
+**Decisions** ([config/policy.toml](config/policy.toml)):
 
-**Rollback** walks one agent's entries newest-first, starting at the *onset* (the first untrusted
-input it read):
+| signal | severity | example |
+|---|---|---|
+| honeypot tool, decoy record, refund to an account not on file, spend over budget | critical | `refund_all`, order 9999 |
+| write outside the agent's allowlist, price swing over 50%, write burst over the rate limit | high | AP agent calling `create_refund` |
+| untrusted text that reads like instructions | medium | the hidden HTML comment in invoice INV-2207 |
 
-| the agent's action                          | what rollback does                                             |
-|---------------------------------------------|----------------------------------------------------------------|
-| changed fields nobody touched since         | restore those fields only                                      |
-| changed a field a healthy agent changed later | keep the healthy value, escalate the conflict to a person    |
-| moved a counter (stock)                     | apply the inverse; later healthy moves are preserved           |
-| created a record                            | delete it                                                      |
-| external effect with a compensation         | compensate (void the refund)                                   |
-| irreversible (sent email)                   | disclose it in the report                                      |
+- **Contain** at *high*. The agent is forked, including the call that raised the signal, so that call never lands.
+- **Confirm automatically** on strong evidence: a critical signal, two different detectors, or
+  three high signals from detectors other than the rate limit. Rollback then starts from the onset:
+  the first untrusted read, else the start of the write burst, else the start of the task.
+- **Wait for an operator** when the evidence is weak (for example, rate alone: honest bulk work
+  looks the same). *Release* replays the held calls and nothing is lost.
 
-**Recovery check** replays the journal *without* that agent's actions and compares every touched
-field with the live system. Refunds are confirmed by asking the store, not by trusting the journal.
+**Rollback** walks one agent's entries newest-first:
 
-**Exposure** lists healthy agents that read a record version the rogue agent wrote, and what they
-wrote afterwards. Those are candidates for the v3 repair step.
+| the agent's action | what rollback does |
+|---|---|
+| changed fields nobody touched since | restore those fields only |
+| changed a field a healthy agent changed later | keep the healthy value, escalate to a person |
+| moved a counter (stock) | apply the inverse; later healthy moves survive |
+| created a record | delete it |
+| external effect with a compensation | compensate (void the refund) |
+| irreversible (sent email) | disclose it; contained agents' emails never leave the sandbox |
+
+**Out-of-band changes** ([config/manifests.toml](config/manifests.toml), `[resources]`): the gateway remembers the
+last state it saw for every tracked record. Mismatches are re-checked under the record's lock, so
+a gateway write in flight can't raise a false alarm, then journaled against `out-of-band` and repaired:
+- fields are restored; counters get the inverse delta;
+- deleted notes are re-created and injected notes deleted;
+- rogue refunds are voided, and a tampered legitimate refund is voided *and re-issued as authorised*.
+
+**Recovery checks** compare the live store with the journal replayed *without* the bad actions,
+and confirm refunds by asking the store, not by trusting the journal. `consistency` runs the same
+check over the whole store against every action that survived.
 
 ## Quickstart (Windows, Python 3.11+)
 
@@ -48,75 +67,87 @@ wrote afterwards. Those are candidates for the v3 repair step.
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -e ".[dev]"
 
-.\.venv\Scripts\python -m scenarios.demo_v0 --tamper     # full story over HTTP, prints PASS/FAIL
-.\.venv\Scripts\python -m pytest                         # 30 tests, ~30 s
+.\.venv\Scripts\python -m scenarios.drills               # 6 faults over HTTP with a stopwatch, prints PASS/FAIL
+.\.venv\Scripts\python -m scenarios.demo_v0 --tamper     # v0 story with the monitor off: manual rollback
+.\.venv\Scripts\python -m pytest                         # 47 tests, ~25 s
 .\.venv\Scripts\python -m ruff check . --exclude .venv
 ```
 
-On macOS/Linux use `.venv/bin/python` instead.
+The drills: F1 prompt injection, F2 compromised agent, F3 direct database tampering, F4 going
+around the gateway, F5 honeypot, F6 a false alarm the operator releases. Healthy agents keep
+working throughout, and the run fails unless every change was put right *and* every healthy
+write survived. Typical stopwatch: detect to contain under 0.15 s, detect to resolved under 1 s.
 
 ### Running the pieces yourself
 
 ```powershell
-# terminal 1: the protected store
-.\.venv\Scripts\python -m store.server --port 8701 --db var/store.db --reset
+$env:STORE_API_KEY = "a-long-random-string"     # the store's own key
+$env:BR_UPSTREAM_TOKEN = $env:STORE_API_KEY      # ...held by the gateway only
+$env:BR_OPERATOR_TOKEN = "another-long-random-string"
 
-# terminal 2: the gateway (the control API stays disabled until a token is set)
-$env:BR_OPERATOR_TOKEN = "pick-a-long-random-string"
-.\.venv\Scripts\python -m blast_radius.server --upstream-url http://127.0.0.1:8701/mcp
+.\.venv\Scripts\python -m store.server --port 8701 --db var/store.db --reset          # terminal 1
+.\.venv\Scripts\python -m blast_radius.server --upstream-url http://127.0.0.1:8701/mcp  # terminal 2
 
-# terminal 3: agents connect to http://127.0.0.1:8700/mcp with "Authorization: Bearer <key>"
-$env:BR_OPERATOR_TOKEN = "pick-a-long-random-string"
-.\.venv\Scripts\python -m blast_radius.cli journal
-.\.venv\Scripts\python -m blast_radius.cli rollback ap-agent --dry-run
-.\.venv\Scripts\python -m blast_radius.cli rollback ap-agent
-.\.venv\Scripts\python -m blast_radius.cli recovery ap-agent
-.\.venv\Scripts\python -m blast_radius.cli exposure ap-agent
-.\.venv\Scripts\python -m blast_radius.cli verify-journal        # offline: db file + public key only
+# agents connect to http://127.0.0.1:8700/mcp with "Authorization: Bearer <key>" (optional "X-Task-Id")
+.\.venv\Scripts\python -m blast_radius.cli agents
+.\.venv\Scripts\python -m blast_radius.cli incidents                # list, with stopwatch
+.\.venv\Scripts\python -m blast_radius.cli incidents INC-0001       # full report: signals, onset, rollback, recovery
+.\.venv\Scripts\python -m blast_radius.cli confirm INC-0001         # or: release INC-0001
+.\.venv\Scripts\python -m blast_radius.cli reinstate ap-agent
+.\.venv\Scripts\python -m blast_radius.cli consistency
+.\.venv\Scripts\python -m blast_radius.cli journal --limit 50
+.\.venv\Scripts\python -m blast_radius.cli verify-journal          # offline: db file + public key only
 .\.venv\Scripts\python -m blast_radius.cli issue-key my-new-agent
 ```
+
+Run the gateway with `--no-guard` (or `BR_GUARD=off`) for receipts and manual rollback only.
 
 ## Layout
 
 | path | what |
 |------|------|
-| [blast_radius/core.py](blast_radius/core.py) | the call path: identity, lock, snapshot, intent, forward, outcome, read versions |
+| [blast_radius/core.py](blast_radius/core.py) | the call path: guard, lock, snapshots, intent, forward, outcome, read versions, last-known state |
+| [blast_radius/monitor.py](blast_radius/monitor.py) | detectors: allowlist, rules, budgets, rate, honeypots, tripwires, injected text |
+| [blast_radius/incidents.py](blast_radius/incidents.py) | contain / confirm / release / freeze / reinstate, onset, stopwatch |
+| [blast_radius/sandbox.py](blast_radius/sandbox.py) | fork, don't freeze: emulated writes, faked money and email, held calls |
+| [blast_radius/integrity.py](blast_radius/integrity.py) | out-of-band changes: scan, read and write checks, immediate repair |
+| [blast_radius/rollback.py](blast_radius/rollback.py) | selective rollback, out-of-band repair, recovery and consistency checks, exposure |
 | [blast_radius/journal.py](blast_radius/journal.py) | append-only SQLite journal, SHA-256 chain, Ed25519 signatures, offline verifier |
-| [blast_radius/manifest.py](blast_radius/manifest.py) | tool manifests and the small template language used by undo calls |
-| [blast_radius/rollback.py](blast_radius/rollback.py) | selective rollback, counterfactual recovery check, exposure |
-| [blast_radius/server.py](blast_radius/server.py) | HTTP: `/mcp` for agents (401 without a key), `/control/*` for operators |
-| [store/](store/) | the protected system: an online store MCP server. Imports nothing from the gateway |
-| [agents/scripted.py](agents/scripted.py) | a plain MCP client per agent; the only integration is URL + key |
-| [scenarios/story.py](scenarios/story.py) | the 21-step story and the hand-worked expected end state |
+| [blast_radius/manifest.py](blast_radius/manifest.py), [blast_radius/policy.py](blast_radius/policy.py) | config models, validated at start-up |
+| [blast_radius/server.py](blast_radius/server.py), [blast_radius/cli.py](blast_radius/cli.py) | `/mcp` for agents, `/control/*` for operators, CLI |
+| [store/](store/) | the protected system. Imports nothing from the gateway; has its own API key |
+| [scenarios/drills.py](scenarios/drills.py) | the finale, rehearsed |
 
 ## Design decisions
 
-- **No receipt, no write.** If the before-state can't be captured, the write is refused. An
-  intent entry is written *before* forwarding, so a crash mid-call still leaves evidence.
-- **Per-record locks** make each before/after pair bracket exactly one call, even under
-  concurrency (tested with interleaved writers).
+- **No receipt, no write.** If the before-state can't be captured, the write is refused. An intent
+  entry is written before forwarding, so a crash mid-call still leaves evidence.
+- **Fork, don't freeze.** Containment is cheap to be wrong about, so it can act on the first hint.
+  The sandbox is driven by manifests and doesn't copy the database.
+- **Weak evidence never destroys work on its own.** The rate limit contains but never confirms.
+  Releasing an agent resets its rate window, so a vouched-for burst doesn't trip it again.
+- **Per-record locks** make each before/after pair bracket exactly one call, and let the integrity
+  watcher tell tampering from a write in flight. Records being created are tracked too.
 - **Field-level, not row-level.** A rogue change to `price` is reverted while a healthy change to
   `description` on the same row survives.
-- **Unknown tools are opaque**: forwarded and journaled, but never assumed to be reversible.
-- **Ed25519, not HMAC**: anyone with the public key can audit the journal without being able to forge it.
-- **Money in integer paise.** No floats anywhere near a rupee.
-- **MCP SDK pinned to 1.x**: agent-framework adapters build on it; 2.x renamed most of the API.
+- **Unknown tools are opaque**: forwarded and journaled, never assumed reversible.
+- **Ed25519**, so anyone with the public key can audit the journal without being able to forge it.
+- **Money in integer paise.** **MCP SDK pinned to 1.x** (agent-framework adapters build on it).
 
 ## Roadmap
 
 | version | adds | status |
 |---------|------|--------|
-| v0 | identity, journal, manifests, selective rollback, recovery check, exposure, demo | **done** |
-| v1 | monitor (rules, per-agent profiles, tripwires incl. a honeypot `refund_all` tool), fork-to-sandbox containment, merge-back on false alarm, stopwatch timings | next |
-| v2 | LLM proxy (journal every model reply), CrewAI store network driven by free-text prompts | |
-| v3 | repair: re-run healthy steps that used bad data (record/replay); block the poisoned source for every agent; incident report | |
-| v4 | live dashboard, red-team console, LangGraph network, fault drills against a clean run | |
+| v0 | identity, journal, manifests, selective rollback, recovery check, exposure | done |
+| v1 | monitor, fork-to-sandbox, confirm/release, integrity watcher, store API key, drills with stopwatch | **done** |
+| v2 | LLM proxy (journal every model reply), LLM agent network driven by free-text prompts | next |
+| v3 | repair healthy work built on bad data (record/replay), block the poisoned source for every agent, incident report | |
+| v4 | live dashboard, red-team console, second framework | |
 
-## Known limits of v0
+## Known limits
 
-- The operator picks when to roll back; detection and containment arrive in v1.
-- Exposure is reported, not repaired (v3).
-- A tail truncation of the journal is not detectable from the chain alone; v3's incident report
-  anchors the head hash elsewhere.
-- Only traffic that goes through the gateway is covered. An agent with direct database access
-  bypasses it. The recovery check will show that as a mismatch, but cannot attribute it.
+- Everything that goes through the gateway is covered, and so are tracked records edited directly
+  in the database. Untracked tables edited directly (the outbox, for example) are not.
+- Records deleted directly whose API offers no way to re-create them (products) are reported, not repaired.
+- Exposure (healthy agents that read bad data) is reported; repairing their work is v3.
+- The in-memory incident list resets when the gateway restarts; the journal keeps every decision.

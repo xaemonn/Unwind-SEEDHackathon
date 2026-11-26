@@ -92,18 +92,25 @@ async def test_false_alarm_release_replays_the_held_calls(tmp_path):
         replayed = [e for e in stack.journal.entries(kinds=[KIND_TOOL_CALL]) if "released_from" in e.meta]
         assert len(replayed) == 2 and all(e.meta["changed"] for e in replayed)
 
+        # The burst the operator vouched for must not count again: the next honest write is not an incident.
+        assert (await stack.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 1})).ok
+        assert len(stack.incidents.incidents) == 1 and stack.incidents.mode("inventory-agent") is AgentMode.ACTIVE
+        assert stack.sql("SELECT stock FROM products WHERE sku = 'TS-03'")[0][0] == 59
 
-async def test_repeated_high_signals_confirm_and_undo_the_whole_burst(tmp_path):
+
+async def test_a_burst_is_contained_and_an_operator_confirm_undoes_all_of_it(tmp_path):
     async with gateway_stack(tmp_path, guarded=True) as stack:
         await stack.call("inventory-agent", "adjust_stock", {"sku": "WB-02", "delta": 5})  # healthy, before
-        for i in range(13):  # vandalism: the 11th write trips the limit, the 13th is the third high signal
+        for i in range(13):  # vandalism: the 11th write trips the limit; later ones are held in the sandbox
             await stack.call("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": f"SCAM {i}"}})
             if i == 4:
                 await stack.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 2})  # healthy, during
         await stack.incidents.idle()
-
         incident = only_incident(stack)
-        assert incident.status is Status.RECOVERED and incident.resolved_by == "policy"
+        assert incident.status is Status.CONTAINED  # rate alone never confirms: honest bursts look the same
+
+        incident = await stack.incidents.confirm(incident.id)
+        assert incident.status is Status.RECOVERED and incident.resolved_by == "operator"
         assert incident.onset_reason.startswith("start of the write burst")
         assert stack.sql("SELECT description, stock FROM products WHERE sku = 'TS-03'")[0] == ("Organic cotton tee.", 52)
         assert stack.sql("SELECT stock FROM products WHERE sku = 'WB-02'")[0][0] == 10

@@ -444,7 +444,8 @@ class RollbackEngine:
         return UndoStep(**base, action=StepAction.RESTORE, detail=detail, calls=calls, conflicts=conflicts, unresolved=unresolved)
 
     # ------------------------------------------------------------------ recovery check
-    async def verify_recovery(self, agent: str, from_seq: int) -> RecoveryReport:
+    async def verify_recovery(self, agent: str, from_seq: int, *, resources: set[str] | None = None) -> RecoveryReport:
+        """``resources`` limits the check to the records an incident touched; None checks the whole store."""
         report = RecoveryReport(agent=agent, from_seq=from_seq)
         calls = self.journal.entries(kinds=[KIND_TOOL_CALL])
         undone = set(self._undone_map())  # earlier incidents' reversed actions are not part of the expected world
@@ -460,6 +461,8 @@ class RollbackEngine:
             if target is not None and target.resource:
                 neutralised[target.resource] = u.seq
         for resource, entries in by_resource.items():
+            if resources is not None and resource not in resources:
+                continue
             if resource in neutralised:
                 # Altered outside the system and stopped rather than restored: it must still be as the repair left it.
                 snap = await self._live(resource, entries)
@@ -489,6 +492,8 @@ class RollbackEngine:
         }
         for e in calls:
             if e.effect != Effect.EXTERNAL or not e.meta.get("changed") or e.agent == GATEWAY_AGENT:
+                continue
+            if resources is not None and e.resource not in resources:
                 continue
             m = self.manifests.get(e.tool or "")
             bad = (e.agent == agent and e.seq >= from_seq) or e.seq in undone
@@ -540,6 +545,12 @@ class RollbackEngine:
             except TemplateError:
                 continue
         return None
+
+    async def consistency(self) -> RecoveryReport:
+        """The whole store against every action that survived: nobody excluded except what was undone."""
+        report = await self.verify_recovery("", 0)
+        report.agent = "(everyone)"
+        return report
 
     async def _live(self, resource: str, entries: list[Entry]):
         """Current state of a record: via a tool's snapshot if one of its calls has one, else its resource recipe."""

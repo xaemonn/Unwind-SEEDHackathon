@@ -8,6 +8,7 @@
     python -m blast_radius.cli recovery <agent> [--from-seq N]
     python -m blast_radius.cli exposure <agent> [--from-seq N]
     python -m blast_radius.cli agents                        modes: active / forked / frozen
+    python -m blast_radius.cli consistency                   is the store exactly what the surviving actions say?
     python -m blast_radius.cli incidents [INC-0001]          list, or one in full with its stopwatch
     python -m blast_radius.cli confirm|release INC-0001      decide a contained incident
     python -m blast_radius.cli freeze|reinstate <agent>
@@ -60,6 +61,7 @@ def _parser() -> argparse.ArgumentParser:
             s.add_argument("--dry-run", action="store_true")
 
     sub.add_parser("agents", help="every agent and its mode (active / forked / frozen)")
+    sub.add_parser("consistency", help="the whole store against every action that survived")
     s = sub.add_parser("incidents", help="list incidents, or show one in full")
     s.add_argument("incident_id", nargs="?")
     for name, help_text in (("confirm", "confirm a contained incident: roll back and drop held calls"),
@@ -91,6 +93,9 @@ async def _online(args: argparse.Namespace) -> Any:
         if args.command == "exposure":
             data = await client.exposure(args.agent, args.from_seq)
             return data, report.exposure(data, args.agent)
+        if args.command == "consistency":
+            data = await client.consistency()
+            return data, report.recovery(data)
         if args.command == "agents":
             data = await client.agents()
             return data, report.agents(data)
