@@ -169,6 +169,49 @@ class ToolManifest:
         return str(render(self.resource, {"args": args}))
 
 
+@dataclass(frozen=True)
+class RestoreGroup:
+    """Fields that one call can put back. ``inverse`` groups are counters: apply the opposite delta."""
+
+    fields: frozenset[str]
+    call: CallTemplate
+    inverse: bool = False
+
+
+@dataclass(frozen=True)
+class RecipeCall:
+    call: CallTemplate
+    replaces: bool = False  # re-creates the record that the tampering ruined (e.g. re-issue a refund)
+
+
+@dataclass(frozen=True)
+class ResourceRecipe:
+    """How to watch and repair one kind of record when it changes *outside* the gateway.
+
+    Template variables: key (parsed from the resource), before, after, revert, delta.
+    """
+
+    type: str
+    key: str                       # e.g. "product:{sku}"
+    snapshot: Snapshot
+    scan: str | None = None        # a collection read (with ``items``) that lists every record of this type
+    restore: tuple[RestoreGroup, ...] = ()
+    on_created: CallTemplate | None = None
+    on_deleted: CallTemplate | None = None
+    on_modified: tuple[RecipeCall, ...] = ()  # for fields no restore group covers, run in order
+    ignore_fields: frozenset[str] = field(default_factory=frozenset)
+
+    @property
+    def _pattern(self) -> re.Pattern[str]:
+        parts = re.split(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", self.key)
+        regex = "".join(re.escape(p) if i % 2 == 0 else f"(?P<{p}>.+)" for i, p in enumerate(parts))
+        return re.compile(f"^{regex}$")
+
+    def parse(self, resource: str) -> dict[str, str] | None:
+        match = self._pattern.match(resource)
+        return match.groupdict() if match else None
+
+
 def _call(raw: Any, where: str) -> CallTemplate:
     if not isinstance(raw, dict) or not isinstance(raw.get("tool"), str):
         raise ManifestError(f"{where}: expected a table with a 'tool' name")
@@ -265,16 +308,51 @@ def _validate(m: ToolManifest, where: str) -> None:
         raise ManifestError(f"{where}: sandbox kind '{m.sandbox.kind}' needs a write with a snapshot")
 
 
+def _parse_resource(type_: str, raw: dict[str, Any], tools: Mapping[str, ToolManifest]) -> ResourceRecipe:
+    where = f"resources.{type_}"
+    if not isinstance(raw.get("key"), str) or "snapshot" not in raw:
+        raise ManifestError(f"{where} needs 'key' and 'snapshot'")
+    groups = []
+    for i, g in enumerate(raw.get("restore", [])):
+        if not g.get("fields"):
+            raise ManifestError(f"{where}.restore[{i}] needs 'fields'")
+        groups.append(RestoreGroup(frozenset(g["fields"]), _call(g, f"{where}.restore[{i}]"), g.get("kind") == "inverse"))
+    scan = raw.get("scan")
+    if scan is not None and (scan not in tools or tools[scan].items is None):
+        raise ManifestError(f"{where}.scan: '{scan}' must be a collection read with 'items'")
+    optional: dict[str, Any] = {k: _call(raw[k], f"{where}.{k}") for k in ("on_created", "on_deleted") if k in raw}
+    modified = raw.get("on_modified", [])
+    modified = [modified] if isinstance(modified, dict) else modified
+    optional["on_modified"] = tuple(
+        RecipeCall(_call(c, f"{where}.on_modified[{i}]"), bool(c.get("replaces", False))) for i, c in enumerate(modified)
+    )
+    return ResourceRecipe(
+        type=type_, key=raw["key"],
+        snapshot=Snapshot(_call(raw["snapshot"], f"{where}.snapshot"), bool(raw["snapshot"].get("absent_on_error", False))),
+        scan=scan, restore=tuple(groups), ignore_fields=frozenset(raw.get("ignore_fields", [])), **optional,
+    )
+
+
 class ManifestSet:
-    def __init__(self, tools: Mapping[str, ToolManifest]) -> None:
+    def __init__(self, tools: Mapping[str, ToolManifest], resources: Mapping[str, ResourceRecipe] | None = None) -> None:
         self._tools = dict(tools)
+        self.resources: dict[str, ResourceRecipe] = dict(resources or {})
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ManifestSet:
         tools = data.get("tools")
         if not isinstance(tools, dict):
             raise ManifestError("manifest must contain a [tools] table")
-        return cls({name: _parse_tool(name, raw) for name, raw in tools.items()})
+        parsed = {name: _parse_tool(name, raw) for name, raw in tools.items()}
+        resources = {t: _parse_resource(t, raw, parsed) for t, raw in data.get("resources", {}).items()}
+        return cls(parsed, resources)
+
+    def recipe_for(self, resource: str) -> ResourceRecipe | None:
+        """The watch-and-repair recipe for a concrete resource key, if its type is tracked."""
+        for recipe in self.resources.values():
+            if recipe.parse(resource) is not None:
+                return recipe
+        return None
 
     @classmethod
     def from_toml(cls, path: Path | str) -> ManifestSet:

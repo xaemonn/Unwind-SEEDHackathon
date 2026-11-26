@@ -8,7 +8,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from blast_radius import GATEWAY_AGENT
+from blast_radius import GATEWAY_AGENT, OUT_OF_BAND
 
 
 @dataclass(frozen=True)
@@ -37,8 +37,8 @@ class AgentRegistry:
             data = tomllib.load(fh)
         by_hash: dict[str, AgentIdentity] = {}
         for agent_id, raw in data.get("agents", {}).items():
-            if agent_id == GATEWAY_AGENT:
-                raise ValueError(f"'{GATEWAY_AGENT}' is reserved for the gateway itself")
+            if agent_id in (GATEWAY_AGENT, OUT_OF_BAND):
+                raise ValueError(f"'{agent_id}' is reserved for the gateway's own journal entries")
             key_hash = raw.get("key_sha256", "")
             if len(key_hash) != 64:
                 raise ValueError(f"agents.{agent_id}.key_sha256 must be a 64-character SHA-256 hex digest")

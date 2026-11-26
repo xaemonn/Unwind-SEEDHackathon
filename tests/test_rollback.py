@@ -104,7 +104,7 @@ async def test_dry_run_changes_nothing_and_predicts_the_real_run(tmp_path):
         assert stack.journal.head() == head
         assert await stack.state() == state
         real = await stack.engine.rollback(ROGUE_AGENT, onset)
-        assert [(s.target_seq, s.action, s.call) for s in plan.steps] == [(s.target_seq, s.action, s.call) for s in real.steps]
+        assert [(s.target_seq, s.action, s.calls) for s in plan.steps] == [(s.target_seq, s.action, s.calls) for s in real.steps]
 
 
 async def test_rollback_is_idempotent(tmp_path):

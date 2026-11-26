@@ -96,8 +96,15 @@ class Response:
 
 
 @dataclass(frozen=True)
+class Integrity:
+    interval_seconds: float = 1.0
+    restore: bool = True  # put out-of-band changes right automatically (False = alert only)
+
+
+@dataclass(frozen=True)
 class Policy:
     response: Response = field(default_factory=Response)
+    integrity: Integrity = field(default_factory=Integrity)
     default_limits: Limits = field(default_factory=Limits)
     injection_patterns: tuple[re.Pattern[str], ...] = ()
     honeypots: Mapping[str, Honeypot] = field(default_factory=dict)
@@ -176,8 +183,14 @@ class Policy:
                 when=raw.get("when"),
             ))
 
+        i = data.get("integrity", {})
+        try:
+            integrity = Integrity(float(i.get("interval_seconds", 1.0)), bool(i.get("restore", True)))
+        except (TypeError, ValueError):
+            raise PolicyError("integrity.interval_seconds must be a number") from None
         return cls(
             response=response,
+            integrity=integrity,
             default_limits=defaults,
             injection_patterns=tuple(patterns),
             honeypots=honeypots,

@@ -32,6 +32,7 @@ from blast_radius.config import Settings
 from blast_radius.core import GatewayCore
 from blast_radius.identity import AgentRegistry
 from blast_radius.incidents import IncidentError, IncidentManager
+from blast_radius.integrity import IntegrityWatcher
 from blast_radius.journal import Journal, JournalSigner, public_path, verify_journal
 from blast_radius.manifest import ManifestSet
 from blast_radius.monitor import Monitor
@@ -257,14 +258,24 @@ def create_app(settings: Settings) -> Starlette:
                 core_ = GatewayCore(journal, manifests, upstream)
                 engine_ = RollbackEngine(core_)
                 manager = IncidentManager(core_, engine_, Monitor(policy, upstream), policy)
+                watch_task: asyncio.Task[None] | None = None
                 if settings.guard:
                     core_.guard = manager
+                    watcher = IntegrityWatcher(core_, engine_, restore=policy.integrity.restore,
+                                               interval=policy.integrity.interval_seconds, on_detect=manager.record_out_of_band)
+                    core_.observer = watcher
+                    await watcher.baseline()
+                    watch_task = asyncio.create_task(watcher.run())
                 else:
                     log.warning("guard is OFF: no detection or containment, receipts and manual rollback only")
                 services.update(core=core_, engine=engine_, incidents=manager)
-                async with session_manager.run():
-                    log.warning("gateway ready on http://%s:%s/mcp -> %s", settings.host, settings.port, settings.upstream_url)
-                    yield
+                try:
+                    async with session_manager.run():
+                        log.warning("gateway ready on http://%s:%s/mcp -> %s", settings.host, settings.port, settings.upstream_url)
+                        yield
+                finally:
+                    if watch_task is not None:
+                        watch_task.cancel()
         finally:
             journal.close()
 

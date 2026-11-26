@@ -22,13 +22,14 @@ from typing import Any
 
 import mcp.types as types
 
-from blast_radius import GATEWAY_AGENT
+from blast_radius import GATEWAY_AGENT, OUT_OF_BAND
 from blast_radius.core import CallOutcome, GatewayCore
-from blast_radius.journal import KIND_CONTROL
+from blast_radius.journal import KIND_CONTROL, Entry
 from blast_radius.manifest import ToolManifest
 from blast_radius.monitor import Monitor, Signal
 from blast_radius.policy import Policy, Severity
-from blast_radius.rollback import RollbackEngine, StepAction
+from blast_radius.records import changed_fields
+from blast_radius.rollback import RollbackEngine, RollbackReport, StepAction, UndoStep
 from blast_radius.sandbox import Sandbox
 
 log = logging.getLogger(__name__)
@@ -171,6 +172,50 @@ class IncidentManager:
                 incident.signals.extend(signals)
             if incident.status is Status.CONTAINED and self._conclusive(incident):
                 self._spawn(self.confirm(incident.id, by="policy"))
+
+    def record_out_of_band(self, findings: list[tuple[Entry, UndoStep | None, float]], detected_by: str) -> Incident:
+        """The integrity watcher found records changed outside the gateway (and, by policy, put them right)."""
+        signals = []
+        for entry, _, detected in findings:
+            fields = changed_fields(entry.before, entry.after) or ["the whole record"]
+            signal = Signal("integrity", Severity.CRITICAL, OUT_OF_BAND, None,
+                            f"{entry.resource} changed without going through the gateway ({', '.join(fields)})",
+                            {"resource": entry.resource, "before": entry.before, "after": entry.after, "detected_by": detected_by},
+                            entry_seq=entry.seq, ts=detected)
+            signal.seq = self.core.journal.append(
+                agent=GATEWAY_AGENT, kind=KIND_CONTROL,
+                meta={"action": "signal", "subject": OUT_OF_BAND, **{k: v for k, v in signal.to_dict().items() if k != "seq"}},
+            ).seq
+            signals.append(signal)
+        steps = [step for _, step, _ in findings if step is not None]
+        onset = min(entry.seq for entry, _, _ in findings)
+        report = RollbackReport(agent=OUT_OF_BAND, from_seq=onset, dry_run=False, steps=steps)
+        put_right = bool(steps) and all(not s.needs_person for s in steps)
+        incident_id = f"INC-{len(self.incidents) + 1:04d}"
+        t_detected, now = min(s.ts for s in signals), self._clock()
+        opened = self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
+            "action": "out_of_band_detected", "incident": incident_id, "subject": OUT_OF_BAND,
+            "signals": [s.seq for s in signals], "repairs": [s.undo_seqs for s in steps]})
+        incident = Incident(
+            id=incident_id, agent=OUT_OF_BAND, status=Status.RECOVERED if put_right else Status.NEEDS_ATTENTION,
+            signals=signals, opened_seq=opened.seq, t_first_signal=t_detected, t_contained=t_detected,
+            onset_seq=onset, onset_reason=f"noticed by {detected_by}", t_confirmed=t_detected,
+            t_resolved=now if steps else None, resolved_by="policy" if steps else None, rollback=report.to_dict(),
+        )
+        self.incidents[incident_id] = incident
+        self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
+            "action": "resolved", "incident": incident_id, "subject": OUT_OF_BAND, "status": incident.status.value,
+            "timings": incident.timings()})
+        self._spawn(self._check_recovery(incident))
+        log.warning("%s: %d out-of-band change(s) %s", incident_id, len(findings), incident.status.value)
+        return incident
+
+    async def _check_recovery(self, incident: Incident) -> None:
+        assert incident.onset_seq is not None
+        recovery = await self.engine.verify_recovery(incident.agent, incident.onset_seq)
+        incident.recovery = recovery.to_dict()
+        if not recovery.ok and incident.status is Status.RECOVERED:
+            incident.status = Status.NEEDS_ATTENTION
 
     def _contain(self, agent: str, signals: list[Signal]) -> Incident:
         incident_id = f"INC-{len(self.incidents) + 1:04d}"

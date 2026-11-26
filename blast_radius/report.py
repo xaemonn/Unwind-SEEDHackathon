@@ -27,10 +27,12 @@ def rollback(report: dict[str, Any]) -> str:
             lines.append(f"        conflict on {c['field']}: was {value(c['before'], c['field'])}, "
                          f"rogue wrote {value(c['bad_value'], c['field'])}, now {value(c['current'], c['field'])} "
                          f"(changed later by {writers}) -> kept, a person decides")
-        receipts = [f"undo #{step['undo_seq']}" if step["undo_seq"] else "",
+        receipts = [", ".join(f"undo #{s}" for s in step["undo_seqs"]),
                     f"escalation #{step['decision_seq']}" if step["decision_seq"] else ""]
         if any(receipts):
             lines.append("        receipt: " + ", ".join(r for r in receipts if r))
+        if step["unresolved"]:
+            lines.append(f"        cannot be put back automatically: {', '.join(step['unresolved'])} -> a person decides")
         if step["error"]:
             lines.append(f"        ERROR: {step['error']}")
     counts = ", ".join(f"{k}={v}" for k, v in sorted(report["counts"].items()))

@@ -6,6 +6,11 @@ confirm_at = "critical"    # an incident is confirmed and rolled back automatica
 confirm_detectors = 2      # ...or when this many different detectors agree...
 confirm_repeats = 3        # ...or after this many high-or-worse signals. Anything weaker waits for an operator.
 
+# Records changed outside the gateway (direct database edits). See [resources] in manifests.toml.
+[integrity]
+interval_seconds = 1.0   # background scan; reads and writes are also checked as they happen
+restore = true           # put tampered records back automatically (false = alert only)
+
 # Default write limits for every agent (writes = state-changing calls, sandboxed ones included).
 [limits]
 writes_per_10s = 6

@@ -13,6 +13,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from blast_radius.core import GatewayCore
 from blast_radius.incidents import IncidentManager
+from blast_radius.integrity import IntegrityWatcher
 from blast_radius.journal import Journal, JournalSigner
 from blast_radius.manifest import ManifestSet
 from blast_radius.monitor import Monitor
@@ -37,6 +38,7 @@ class Stack:
     signer: JournalSigner
     store_db: Path
     incidents: IncidentManager | None = None
+    watcher: IntegrityWatcher | None = None
 
     async def call(self, agent: str, tool: str, args: dict[str, Any], *, task: str | None = None) -> StepResult:
         """Call a tool as ``agent`` through the gateway (journaled, and guarded when the stack is)."""
@@ -85,6 +87,10 @@ async def gateway_stack(
                 policy = policy or Policy.from_toml(POLICY)
                 stack.incidents = IncidentManager(core, engine, Monitor(policy, upstream), policy)
                 core.guard = stack.incidents
+                # No background loop in tests: they call stack.watcher.scan_once() when they want a scan.
+                stack.watcher = IntegrityWatcher(core, engine, on_detect=stack.incidents.record_out_of_band)
+                core.observer = stack.watcher
+                await stack.watcher.baseline()
             yield stack
             if stack.incidents is not None:
                 await stack.incidents.idle()

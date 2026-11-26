@@ -18,7 +18,7 @@ from typing import Any
 from blast_radius import GATEWAY_AGENT
 from blast_radius.core import GatewayCore
 from blast_radius.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO, Entry
-from blast_radius.manifest import Effect, TemplateError, ToolManifest, UndoKind
+from blast_radius.manifest import CallTemplate, Effect, ResourceRecipe, TemplateError, ToolManifest, UndoKind, render
 from blast_radius.records import changed_fields, is_number, same_record
 
 
@@ -54,15 +54,16 @@ class UndoStep:
     resource: str | None
     action: StepAction
     detail: str
-    call: dict[str, Any] | None = None
+    calls: list[dict[str, Any]] = field(default_factory=list)
     conflicts: list[FieldConflict] = field(default_factory=list)
-    undo_seq: int | None = None
+    unresolved: list[str] = field(default_factory=list)  # fields that cannot be put back automatically
+    undo_seqs: list[int] = field(default_factory=list)
     decision_seq: int | None = None
     error: str | None = None
 
     @property
     def needs_person(self) -> bool:
-        return self.action in ESCALATED or bool(self.conflicts) or self.error is not None
+        return self.action in ESCALATED or bool(self.conflicts) or bool(self.unresolved) or self.error is not None
 
 
 @dataclass
@@ -208,7 +209,11 @@ class RollbackEngine:
         base = {"target_seq": e.seq, "tool": e.tool or "", "resource": e.resource}
         if e.seq in undone:
             return UndoStep(**base, action=StepAction.ALREADY_UNDONE,
-                            detail=f"already reversed by #{undone[e.seq]}", undo_seq=undone[e.seq])
+                            detail=f"already reversed by #{undone[e.seq]}", undo_seqs=[undone[e.seq]])
+        if e.meta.get("out_of_band"):
+            if dry_run:
+                return await self._out_of_band_step(e, execute=False)
+            return await self.undo_out_of_band(e, lock_held=False)
         if m.effect is Effect.OPAQUE or m.undo is None:
             return UndoStep(**base, action=StepAction.MANUAL, detail="no manifest for this tool, so the gateway cannot reverse it")
         if m.undo.kind is UndoKind.NONE:
@@ -224,7 +229,7 @@ class RollbackEngine:
             is_inverse = m.undo.kind is UndoKind.INVERSE
             step = UndoStep(**base, action=StepAction.INVERSE if is_inverse else StepAction.COMPENSATE,
                             detail=f"{'apply the opposite' if is_inverse else 'compensate'}: {tool}({args})",
-                            call={"tool": tool, "args": args})
+                            calls=[{"tool": tool, "args": args}])
             if dry_run:
                 if is_inverse and e.resource:
                     await self._simulate_inverse(e, m, simulated)
@@ -271,7 +276,7 @@ class RollbackEngine:
                 return UndoStep(**base, action=StepAction.MANUAL, detail="the record was created and the manifest has no way to delete it")
             tool, args = m.undo.on_created.render(self._ctx(e))
             return UndoStep(**base, action=StepAction.DELETE_CREATED, detail="delete the record this agent created",
-                            call={"tool": tool, "args": args})
+                            calls=[{"tool": tool, "args": args}])
 
         conflicts: list[FieldConflict] = []
         if after is None:  # this agent deleted the record
@@ -300,7 +305,7 @@ class RollbackEngine:
         detail = "put back " + ", ".join(f"{k}={v!r}" for k, v in sorted(revert.items()))
         if conflicts:
             detail += f"; kept {len(conflicts)} field(s) changed later by others"
-        return UndoStep(**base, action=StepAction.RESTORE, detail=detail, call={"tool": tool, "args": args}, conflicts=conflicts)
+        return UndoStep(**base, action=StepAction.RESTORE, detail=detail, calls=[{"tool": tool, "args": args}], conflicts=conflicts)
 
     def _conflicts_for(self, e: Entry, fields: list[str], current: dict[str, Any]) -> list[FieldConflict]:
         later = [
@@ -315,34 +320,156 @@ class RollbackEngine:
         return out
 
     async def _execute(self, step: UndoStep, e: Entry, *, locked: bool) -> None:
-        assert step.call is not None
-        tool, args = step.call["tool"], step.call["args"]
-        meta = {"undoes": e.seq, "target_agent": e.agent}
-        if locked:
-            undo_resource = self.manifests.get(tool).resource_for(args)
-            if undo_resource != e.resource:
-                step.error = f"undo tool {tool} touches {undo_resource}, not {e.resource}; check the manifest"
+        for call in step.calls:
+            tool, args = call["tool"], call["args"]
+            meta: dict[str, Any] = {"undoes": e.seq, "target_agent": e.agent}
+            if "replaces" in call:
+                meta["replaces"] = call["replaces"]
+            if call.get("neutralise"):
+                meta["neutralise"] = True  # stopped, not restored: the recovery check knows not to expect the old values
+            try:
+                same_record = locked and self.manifests.get(tool).resource_for(args) == e.resource
+            except TemplateError:
+                same_record = False
+            if same_record:  # we already hold this record's lock
+                outcome = await self.core.call_tool_locked(GATEWAY_AGENT, tool, args, resource=e.resource, kind=KIND_UNDO, meta=meta)
+            else:  # another record (a re-issued refund lands on its order): it takes its own lock
+                outcome = await self.core.call_tool(GATEWAY_AGENT, tool, args, kind=KIND_UNDO, meta=meta)
+            step.undo_seqs.append(outcome.entry.seq)
+            if outcome.result.is_error:
+                step.error = outcome.result.text
                 return
-            outcome = await self.core.call_tool_locked(GATEWAY_AGENT, tool, args, resource=e.resource, kind=KIND_UNDO, meta=meta)
+
+    # ------------------------------------------------------------------ out-of-band changes
+    async def undo_out_of_band(self, e: Entry, *, lock_held: bool) -> UndoStep:
+        """Put right a change made outside the gateway, using its resource recipe."""
+        if lock_held:
+            return await self._out_of_band_step(e, execute=True)
+        assert e.resource is not None
+        async with self.core.lock_for(e.resource):
+            return await self._out_of_band_step(e, execute=True)
+
+    async def _out_of_band_step(self, e: Entry, *, execute: bool) -> UndoStep:
+        base = {"target_seq": e.seq, "tool": e.tool or "", "resource": e.resource}
+        recipe = self.manifests.recipe_for(e.resource or "")
+        if recipe is None:
+            return UndoStep(**base, action=StepAction.MANUAL, detail="no recipe for this kind of record")
+        key = recipe.parse(e.resource or "") or {}
+        snap = await self.core.read_record(recipe.snapshot, {"key": key})
+        if not snap.ok:
+            return UndoStep(**base, action=StepAction.MANUAL, detail=f"cannot read the record now: {snap.error}")
+        try:
+            step = self._decide_out_of_band(e, recipe, key, snap.record)
+        except TemplateError as exc:
+            return UndoStep(**base, action=StepAction.MANUAL, detail=f"cannot build the repair call: {exc}")
+        if execute and step.calls:
+            await self._execute(step, e, locked=True)
+        return step
+
+    def _decide_out_of_band(
+        self, e: Entry, recipe: ResourceRecipe, key: dict[str, str], current: dict[str, Any] | None
+    ) -> UndoStep:
+        base = {"target_seq": e.seq, "tool": e.tool or "", "resource": e.resource}
+        ctx: dict[str, Any] = {"key": key, "before": e.before, "after": e.after}
+
+        def build(template: CallTemplate, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+            tool, args = template.render({**ctx, **(extra or {})})
+            return {"tool": tool, "args": args}
+
+        if e.before is None:  # created outside the system
+            if current is None:
+                return UndoStep(**base, action=StepAction.ALREADY_REVERTED, detail="the record is already gone")
+            if recipe.on_created is None:
+                return UndoStep(**base, action=StepAction.MANUAL, detail="created outside the system, and its API cannot remove it")
+            return UndoStep(**base, action=StepAction.DELETE_CREATED, detail="neutralise a record created outside the system",
+                            calls=[{**build(recipe.on_created), "neutralise": True}])
+        if e.after is None:  # deleted outside the system
+            if current is not None:
+                return UndoStep(**base, action=StepAction.CONFLICT, detail="deleted outside the system, then re-created")
+            if recipe.on_deleted is None:
+                return UndoStep(**base, action=StepAction.MANUAL, detail="deleted outside the system, and its API cannot re-create it")
+            return UndoStep(**base, action=StepAction.RESTORE, detail="re-create a record deleted outside the system",
+                            calls=[build(recipe.on_deleted)])
+        if current is None:
+            return UndoStep(**base, action=StepAction.CONFLICT, detail="the tampered record has been deleted since")
+
+        changed = changed_fields(e.before, e.after, recipe.ignore_fields)
+        calls: list[dict[str, Any]] = []
+        conflicts: list[FieldConflict] = []
+        covered: set[str] = set()
+        put_back: list[str] = []
+        for group in recipe.restore:
+            fields = [f for f in changed if f in group.fields]
+            covered.update(fields)
+            if not fields:
+                continue
+            if group.inverse:  # counters: undo the tampering's delta, keep whatever honest moves came after
+                delta = {f: e.before[f] - e.after[f] for f in fields if is_number(e.before.get(f)) and is_number(e.after.get(f))}
+                if delta:
+                    calls.append(build(group.call, {"delta": delta}))
+                    put_back.extend(delta)
+                continue
+            revert = {}
+            for f in fields:
+                if current.get(f) == e.after.get(f):
+                    revert[f] = e.before.get(f)
+                elif current.get(f) != e.before.get(f):
+                    conflicts.extend(self._conflicts_for(e, [f], current))
+            if revert:
+                calls.append(build(group.call, {"revert": revert}))
+                put_back.extend(revert)
+        uncovered = [f for f in changed if f not in covered]
+        unresolved: list[str] = []
+        if uncovered and recipe.on_modified:
+            reissued = False
+            for recipe_call in recipe.on_modified:
+                call = {**build(recipe_call.call), "neutralise": not recipe_call.replaces}
+                if recipe_call.replaces:
+                    creator = self._creator_of(e.resource or "")
+                    if creator is not None:
+                        call["replaces"] = creator.seq  # lets the recovery check follow the healthy action to its replacement
+                    reissued = True
+                calls.append(call)
+            put_back.append(f"{'/'.join(uncovered)} ({'neutralised and re-issued as authorised' if reissued else 'neutralised'})")
         else:
-            outcome = await self.core.call_tool(GATEWAY_AGENT, tool, args, kind=KIND_UNDO, meta=meta)
-        step.undo_seq = outcome.entry.seq
-        if outcome.result.is_error:
-            step.error = outcome.result.text
+            unresolved = uncovered
+        if not calls:
+            if conflicts or unresolved:
+                return UndoStep(**base, action=StepAction.CONFLICT if conflicts else StepAction.MANUAL, conflicts=conflicts,
+                                unresolved=unresolved, detail="cannot put this right automatically")
+            return UndoStep(**base, action=StepAction.ALREADY_REVERTED, detail="the fields already hold their earlier values")
+        detail = "put back " + ", ".join(put_back)
+        if unresolved:
+            detail += f"; {', '.join(unresolved)} need a person"
+        return UndoStep(**base, action=StepAction.RESTORE, detail=detail, calls=calls, conflicts=conflicts, unresolved=unresolved)
 
     # ------------------------------------------------------------------ recovery check
     async def verify_recovery(self, agent: str, from_seq: int) -> RecoveryReport:
         report = RecoveryReport(agent=agent, from_seq=from_seq)
         calls = self.journal.entries(kinds=[KIND_TOOL_CALL])
+        undone = set(self._undone_map())  # earlier incidents' reversed actions are not part of the expected world
 
         # Records: live state must equal the journal replayed without the agent's actions.
         by_resource: dict[str, list[Entry]] = {}
         for e in calls:
             if e.effect == Effect.WRITE and e.meta.get("changed") and e.resource:
                 by_resource.setdefault(e.resource, []).append(e)
+        neutralised: dict[str, int] = {}
+        for u in self.journal.entries(kinds=[KIND_UNDO]):
+            target = self.journal.get(u.meta["undoes"]) if u.meta.get("neutralise") and not u.is_error else None
+            if target is not None and target.resource:
+                neutralised[target.resource] = u.seq
         for resource, entries in by_resource.items():
-            expected, owners = self._counterfactual(entries, agent, from_seq)
-            snap = await self.core.snapshot(self.manifests.get(entries[0].tool or ""), entries[0].args)
+            if resource in neutralised:
+                # Altered outside the system and stopped rather than restored: it must still be as the repair left it.
+                snap = await self._live(resource, entries)
+                ok = snap.ok and same_record(snap.record, self.core.known.get(resource))
+                report.checks.append(Check(resource, None, "neutralised", "as repaired" if ok else "changed since the repair",
+                                           "pass" if ok else "fail", "tampered outside the system; stopped, not restored",
+                                           neutralised[resource]))
+                continue
+            expected, owners = self._counterfactual(entries, agent, from_seq, undone)
+            snap = await self._live(resource, entries)
             if not snap.ok:
                 report.checks.append(Check(resource, None, expected, None, "fail", f"cannot read live state: {snap.error}"))
                 continue
@@ -357,11 +484,14 @@ class RollbackEngine:
                 report.checks.append(Check(resource, f, expected.get(f), actual.get(f), "pass" if ok else "fail", reason, seq))
 
         # External effects: ask the live system (probe), don't trust our own journal.
+        replacements = {
+            r.meta["replaces"]: r for r in self.journal.entries(kinds=[KIND_UNDO]) if "replaces" in r.meta and not r.is_error
+        }
         for e in calls:
             if e.effect != Effect.EXTERNAL or not e.meta.get("changed") or e.agent == GATEWAY_AGENT:
                 continue
             m = self.manifests.get(e.tool or "")
-            bad = e.agent == agent and e.seq >= from_seq
+            bad = (e.agent == agent and e.seq >= from_seq) or e.seq in undone
             subject = f"{e.tool} #{e.seq}" + (f" ({e.resource})" if e.resource else "")
             if m.undo is None or m.undo.kind is UndoKind.NONE:
                 if bad:
@@ -378,18 +508,52 @@ class RollbackEngine:
             except TemplateError as exc:
                 report.checks.append(Check(subject, probe.field, None, None, "fail", f"cannot build probe: {exc}", e.seq))
                 continue
-            outcome = await self.core.call_tool(GATEWAY_AGENT, tool, args, meta={"purpose": "verify_recovery"})
-            data = outcome.result.data if not outcome.result.is_error else None
-            actual = data.get(probe.field) if isinstance(data, dict) else None
+            actual = await self._probe(tool, args, probe.field)
             if bad:
                 ok, expected, reason = actual == probe.undone, probe.undone, f"{e.agent}'s action must be reversed"
             else:
                 ok, expected, reason = actual != probe.undone, f"not {probe.undone!r}", f"{e.agent}'s action must survive"
+                current, hops = e, 0
+                while not ok and current.seq in replacements and hops < 5:  # ruined by tampering, then re-issued
+                    current, hops = replacements[current.seq], hops + 1
+                    tool, args = probe.call.render(self._ctx(current))
+                    actual = await self._probe(tool, args, probe.field)
+                    ok = actual != probe.undone
+                    reason = f"{e.agent}'s action survived: re-issued after tampering (#{current.seq})"
             report.checks.append(Check(subject, probe.field, expected, actual, "pass" if ok else "fail", reason, e.seq))
         return report
 
+    async def _probe(self, tool: str, args: dict[str, Any], field_name: str) -> Any:
+        outcome = await self.core.call_tool(GATEWAY_AGENT, tool, args, meta={"purpose": "verify_recovery"})
+        data = outcome.result.data if not outcome.result.is_error else None
+        return data.get(field_name) if isinstance(data, dict) else None
+
+    def _creator_of(self, resource: str) -> Entry | None:
+        """The journaled call that created a record (its manifest's ``creates`` names it)."""
+        for e in self.journal.entries(kinds=[KIND_TOOL_CALL, KIND_UNDO]):
+            m = self.manifests.get(e.tool or "")
+            if not m.creates or e.is_error:
+                continue
+            try:
+                if str(render(m.creates, {"args": e.args, "result": self._ctx(e)["result"]})) == resource:
+                    return e
+            except TemplateError:
+                continue
+        return None
+
+    async def _live(self, resource: str, entries: list[Entry]):
+        """Current state of a record: via a tool's snapshot if one of its calls has one, else its resource recipe."""
+        for e in entries:
+            m = self.manifests.get(e.tool or "")
+            if m.snapshot is not None:
+                return await self.core.snapshot(m, e.args)
+        recipe = self.manifests.recipe_for(resource)
+        if recipe is not None:
+            return await self.core.read_record(recipe.snapshot, {"key": recipe.parse(resource) or {}})
+        return await self.core.snapshot(self.manifests.get(entries[0].tool or ""), entries[0].args)
+
     def _counterfactual(
-        self, entries: list[Entry], agent: str, from_seq: int
+        self, entries: list[Entry], agent: str, from_seq: int, undone: set[int] | None = None
     ) -> tuple[dict[str, Any] | None, dict[str, tuple[str, int]]]:
         """Replay one record's history without the bad agent's entries.
 
@@ -400,7 +564,7 @@ class RollbackEngine:
         for e in entries:
             m = self.manifests.get(e.tool or "")
             fields = changed_fields(e.before, e.after, m.ignore_fields)
-            if e.agent == agent and e.seq >= from_seq:
+            if (e.agent == agent and e.seq >= from_seq) or e.seq in (undone or ()):
                 for f in fields:
                     owners.setdefault(f, (f"value from before {e.agent}'s change", e.seq))
                 continue

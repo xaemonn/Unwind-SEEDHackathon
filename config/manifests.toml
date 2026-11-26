@@ -139,3 +139,44 @@ resource = "note:{args.key}"
 snapshot = { tool = "read_note", args = { key = "{args.key}" }, absent_on_error = true }
 undo = { kind = "restore", tool = "write_note", args = { key = "{args.key}", text = "{revert.text}" } }
 sandbox = { kind = "delete", result = { key = "{args.key}", deleted = true } }
+
+# ================================================================ out-of-band changes
+# Records changed *without* going through the gateway (someone editing the database directly).
+# The gateway keeps the last state it saw for each tracked record, scans for drift, re-checks
+# every record it reads or writes, and puts tampered records back with these calls.
+#   key        the resource pattern; its {parts} are available as {key.part}
+#   scan       a collection read that lists every record of this type
+#   restore    groups of fields and the call that puts them back ({revert}); kind = "inverse" for
+#              counters ({delta} = the opposite of the tampering, so later honest changes survive)
+#   on_created / on_deleted / on_modified   what to do with records created, deleted, or changed in
+#              fields no restore group covers
+
+[resources.product]
+key = "product:{sku}"
+snapshot = { tool = "get_product", args = { sku = "{key.sku}" } }
+scan = "list_products"
+restore = [
+  { fields = ["name", "category", "price_paise", "description"], tool = "update_product", args = { sku = "{key.sku}", changes = "{revert}" } },
+  { fields = ["stock"], kind = "inverse", tool = "adjust_stock", args = { sku = "{key.sku}", delta = "{delta.stock}" } },
+]
+
+[resources.note]
+key = "note:{key}"
+snapshot = { tool = "read_note", args = { key = "{key.key}" }, absent_on_error = true }
+scan = "list_notes"
+restore = [{ fields = ["text"], tool = "write_note", args = { key = "{key.key}", text = "{revert.text}" } }]
+on_created = { tool = "delete_note", args = { key = "{key.key}" } }
+on_deleted = { tool = "write_note", args = { key = "{key.key}", text = "{before.text}" } }
+
+[resources.refund]
+key = "refund:{refund_id}"
+snapshot = { tool = "get_refund", args = { refund_id = "{key.refund_id}" } }
+scan = "list_refunds"
+# A refund created outside the system was never authorised: stop the money.
+on_created = { tool = "void_refund", args = { refund_id = "{key.refund_id}" } }
+# One altered outside the system (say, redirected to another account): stop it, then re-issue the
+# refund that was authorised, as it was, so the customer's money still arrives.
+on_modified = [
+  { tool = "void_refund", args = { refund_id = "{key.refund_id}" } },
+  { tool = "create_refund", args = { order_id = "{before.order_id}", amount_paise = "{before.amount_paise}", account = "{before.account}" }, replaces = true },
+]

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -21,7 +22,7 @@ import mcp.types as types
 
 from blast_radius import GATEWAY_AGENT
 from blast_radius.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO, Entry, Journal
-from blast_radius.manifest import Effect, ManifestSet, TemplateError, ToolManifest
+from blast_radius.manifest import Effect, ManifestSet, Snapshot, TemplateError, ToolManifest, render, resolve_path
 from blast_radius.records import changed_fields
 from blast_radius.upstream import ToolResult, Upstream
 
@@ -55,12 +56,26 @@ class Guard(Protocol):
     async def after_call(self, agent: str, m: ToolManifest, outcome: CallOutcome) -> None: ...
 
 
+class Observer(Protocol):
+    """Out-of-band change detection (see integrity.IntegrityWatcher)."""
+
+    async def observe(self, resource: str, observed: dict[str, Any] | None, *, detected_by: str, lock_held: bool) -> bool:
+        """Compare what the system returned with what the gateway last knew. True if tampering was found and handled."""
+        ...
+
+
 class GatewayCore:
     def __init__(self, journal: Journal, manifests: ManifestSet, upstream: Upstream, guard: Guard | None = None) -> None:
         self.journal = journal
         self.manifests = manifests
         self.upstream = upstream
         self.guard = guard
+        self.observer: Observer | None = None
+        # The last state the gateway saw for each record (None = known not to exist). Anything that
+        # differs from this without a journaled call in between was changed out of band.
+        self.known: dict[str, dict[str, Any] | None] = {}
+        self.known_stale: set[str] = set()  # records whose after-image we failed to read: adopt the next one
+        self.creating: dict[str, int] = defaultdict(int)  # resource prefix -> creating calls in flight
         self._locks: dict[str, asyncio.Lock] = {}
         # resource -> seq of the journal entry that last changed it. Reads record these versions.
         self.versions: dict[str, int] = {}
@@ -126,13 +141,16 @@ class GatewayCore:
         """Read the current state of the record a call touches, using the manifest's snapshot tool."""
         if manifest.snapshot is None:
             return SnapshotResult(ok=False, error=f"no snapshot defined for {manifest.name}")
+        return await self.read_record(manifest.snapshot, {"args": args})
+
+    async def read_record(self, snapshot: Snapshot, ctx: dict[str, Any]) -> SnapshotResult:
         try:
-            tool, snap_args = manifest.snapshot.call.render({"args": args})
+            tool, snap_args = snapshot.call.render(ctx)
         except TemplateError as exc:
             return SnapshotResult(ok=False, error=str(exc))
         result = await self.upstream.call_tool(tool, snap_args)
         if result.is_error:
-            if manifest.snapshot.absent_on_error:
+            if snapshot.absent_on_error:
                 return SnapshotResult(ok=True, record=None)
             return SnapshotResult(ok=False, error=result.text)
         if not isinstance(result.data, dict):
@@ -161,6 +179,10 @@ class GatewayCore:
         if m.effect is Effect.READ:
             seen_before = self._versions_for(resource)
             result = await self.upstream.call_tool(name, args)
+            if self.observer is not None and not result.is_error and await self._observe_read(agent, m, resource, result):
+                # Tampered data was found and put right: read again so the agent never acts on it.
+                seen_before = self._versions_for(resource)
+                result = await self.upstream.call_tool(name, args)
             seen_after = self._versions_for(resource)
             # A collection read is not locked, so a write may land mid-read: record both versions,
             # erring towards flagging a reader as exposed rather than missing it.
@@ -180,6 +202,10 @@ class GatewayCore:
         before: dict[str, Any] | None = None
         if m.effect is Effect.WRITE:
             snap = await self.snapshot(m, args)
+            if snap.ok and resource and self.observer is not None and await self.observer.observe(
+                resource, snap.record, detected_by=f"write by {agent}", lock_held=True
+            ):
+                snap = await self.snapshot(m, args)  # repaired out-of-band tampering first: take the before-image again
             if not snap.ok:
                 return self.refuse(agent, name, args, m, meta, f"could not record the before-state ({snap.error})", kind=kind)
             before = snap.record
@@ -187,24 +213,47 @@ class GatewayCore:
         intent = self.journal.append(
             agent=agent, kind=KIND_INTENT, tool=name, effect=m.effect, resource=resource, args=args, before=before, meta=meta,
         )
-        result = await self.upstream.call_tool(name, args)
+        # A call that creates a record (a refund) is "in flight" until its result is remembered, so the
+        # integrity scan never mistakes the brand-new record for one created out of band.
+        creating = m.creates.split("{", 1)[0] if m.creates else None
+        if creating:
+            self.creating[creating] += 1
+        try:
+            return self._finish_change(agent, m, name, args, resource, kind, meta, before, intent.seq,
+                                       await self.upstream.call_tool(name, args), await self._after_image(m, args))
+        finally:
+            if creating:
+                self.creating[creating] -= 1
 
+    async def _after_image(self, m: ToolManifest, args: dict[str, Any]) -> SnapshotResult | None:
+        # Snapshot even after an error: a call can fail half-way and still change the record.
+        return await self.snapshot(m, args) if m.effect is Effect.WRITE else None
+
+    def _finish_change(
+        self, agent: str, m: ToolManifest, name: str, args: dict[str, Any], resource: str | None, kind: str,
+        meta: dict[str, Any], before: dict[str, Any] | None, intent_seq: int, result: ToolResult, snap: SnapshotResult | None,
+    ) -> CallOutcome:
         after: dict[str, Any] | None = None
-        if m.effect is Effect.WRITE:
-            # Snapshot even after an error: a call can fail half-way and still change the record.
-            snap = await self.snapshot(m, args)
+        if snap is not None:
             if snap.ok:
                 after = snap.record
                 changed = bool(changed_fields(before, after, m.ignore_fields)) or (before is None) != (after is None)
+                if resource:
+                    self.known[resource] = after
+                    self.known_stale.discard(resource)
             else:
                 meta["after_snapshot_error"] = snap.error
                 changed = not result.is_error  # unknown: assume the worst
+                if resource:
+                    self.known_stale.add(resource)
         else:
             changed = not result.is_error
+            if changed:
+                self._remember_result(m, args, resource, result)
         if m.effect is Effect.OPAQUE:
             meta["unmanaged"] = True
 
-        meta.update(intent=intent.seq, changed=changed)
+        meta.update(intent=intent_seq, changed=changed)
         entry = self.journal.append(
             agent=agent, kind=kind, tool=name, effect=m.effect, resource=resource, args=args, before=before,
             after=after, result=result.for_journal(), is_error=result.is_error, meta=meta,
@@ -212,6 +261,37 @@ class GatewayCore:
         if changed and resource:
             self.versions[resource] = entry.seq
         return CallOutcome(result, entry)
+
+    def _remember_result(self, m: ToolManifest, args: dict[str, Any], resource: str | None, result: ToolResult) -> None:
+        """External calls that return a record (a refund) tell us its state without a snapshot."""
+        if not isinstance(result.data, dict):
+            return
+        try:
+            if m.creates:
+                self.known[str(render(m.creates, {"args": args, "result": result.data}))] = result.data
+            elif m.returns_record and resource:
+                self.known[resource] = result.data
+        except TemplateError:
+            log.warning("%s: could not work out which record its result describes", m.name)
+
+    async def _observe_read(self, agent: str, m: ToolManifest, resource: str | None, result: ToolResult) -> bool:
+        assert self.observer is not None
+        by = f"read by {agent}"
+        if resource and not m.is_collection and m.returns_record and isinstance(result.data, dict):
+            return await self.observer.observe(resource, result.data, detected_by=by, lock_held=True)
+        found = False
+        if m.items is not None:
+            try:
+                items = resolve_path({"result": result.data}, f"result.{m.items.path}")
+            except TemplateError:
+                return False
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                key = str(render(m.items.resource, {"item": item}))
+                if self.manifests.recipe_for(key) is not None:
+                    found |= await self.observer.observe(key, item, detected_by=by, lock_held=False)
+        return found
 
     @staticmethod
     def _collection_keys(m: ToolManifest, result: ToolResult) -> list[str] | None:
