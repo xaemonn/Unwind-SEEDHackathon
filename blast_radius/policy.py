@@ -94,6 +94,7 @@ class Response:
     confirm_detectors: int = 2
     confirm_repeats: int = 3
     block_sources: bool = True  # quarantine what carried injected instructions, once an incident is confirmed
+    repair: bool = True  # re-run healthy agents' steps that were built on data the incident undid
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,7 @@ class Policy:
             confirm_detectors=int(r.get("confirm_detectors", 2)),
             confirm_repeats=int(r.get("confirm_repeats", 3)),
             block_sources=bool(r.get("block_sources", True)),
+            repair=bool(r.get("repair", True)),
         )
         defaults = _limits(data.get("limits", {}), Limits(), "limits")
 

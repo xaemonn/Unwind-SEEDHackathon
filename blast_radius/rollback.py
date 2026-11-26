@@ -167,7 +167,8 @@ class RollbackEngine:
         return found
 
     # ------------------------------------------------------------------ rollback
-    async def rollback(self, agent: str, from_seq: int, *, dry_run: bool = False) -> RollbackReport:
+    async def rollback(self, agent: str, from_seq: int, *, dry_run: bool = False, only: set[int] | None = None) -> RollbackReport:
+        """``only`` restricts the rollback to those entries (repair undoes just the derived writes)."""
         report = RollbackReport(agent=agent, from_seq=from_seq, dry_run=dry_run)
         if not dry_run:
             report.started_seq = self.journal.append(
@@ -183,7 +184,7 @@ class RollbackEngine:
 
         undone = self._undone_map()
         simulated: dict[str, dict[str, Any] | None] = {}  # dry run: records as they would be after earlier steps
-        for entry in reversed(self.targets(agent, from_seq)):
+        for entry in reversed([e for e in self.targets(agent, from_seq) if only is None or e.seq in only]):
             step = await self._undo_one(entry, undone, dry_run, simulated)
             if not dry_run and step.needs_person:
                 step.decision_seq = self.journal.append(

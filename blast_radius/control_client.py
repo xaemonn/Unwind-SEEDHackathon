@@ -81,5 +81,6 @@ class ControlClient:
             raise ControlError(response.status_code, response.text)
         return response.text
 
-    async def incident_action(self, incident_id: str, action: str) -> dict[str, Any]:
-        return await self._request("POST", f"/control/incidents/{incident_id}/{action}")
+    async def incident_action(self, incident_id: str, action: str, *, from_seq: int | None = None) -> dict[str, Any]:
+        body = {"from_seq": from_seq} if from_seq is not None else None
+        return await self._request("POST", f"/control/incidents/{incident_id}/{action}", json=body)

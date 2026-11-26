@@ -29,6 +29,7 @@ from blast_radius.manifest import ToolManifest
 from blast_radius.monitor import Monitor, Signal
 from blast_radius.policy import Policy, Severity
 from blast_radius.records import changed_fields
+from blast_radius.repair import Repairer
 from blast_radius.rollback import RollbackEngine, RollbackReport, StepAction, UndoStep
 from blast_radius.sandbox import Sandbox
 
@@ -75,6 +76,7 @@ class Incident:
     released: list[dict[str, Any]] = field(default_factory=list)
     discarded: list[int] = field(default_factory=list)
     blocked: list[str] = field(default_factory=list)
+    repairs: list[dict[str, Any]] = field(default_factory=list)
 
     def timings(self) -> dict[str, float | None]:
         def secs(a: float | None, b: float | None) -> float | None:
@@ -106,7 +108,7 @@ class Incident:
             "timings": self.timings(), "damage_blocked_before_it_landed": self.damage_blocked_before_it_landed,
             "held_calls": [e.seq for e in self.sandbox.held] if self.sandbox else [],
             "rollback": self.rollback, "recovery": self.recovery, "exposure": self.exposure,
-            "released": self.released, "discarded": self.discarded, "blocked": self.blocked,
+            "released": self.released, "discarded": self.discarded, "blocked": self.blocked, "repairs": self.repairs,
         }
 
 
@@ -128,6 +130,7 @@ class IncidentManager:
         self._exposures: dict[str, list[Signal]] = defaultdict(list)
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._tasks: set[asyncio.Task[Any]] = set()
+        self.repairer: Repairer | None = None  # set by the server when a model endpoint is available
 
     # ------------------------------------------------------------------ guard hooks (called by the core)
     def extra_tools(self, agent: str) -> list[types.Tool]:
@@ -258,14 +261,15 @@ class IncidentManager:
             or len(repeats) >= r.confirm_repeats
         )
 
-    async def confirm(self, incident_id: str, *, by: str = "operator") -> Incident:
+    async def confirm(self, incident_id: str, *, by: str = "operator", from_seq: int | None = None) -> Incident:
+        """``from_seq`` lets an operator move the onset earlier (say, to when an agent's instructions changed)."""
         incident = self.get(incident_id)
         if incident.status is not Status.CONTAINED:
             return incident  # already confirmed or released: confirming twice is a no-op
         incident.status = Status.RECOVERING
         incident.t_confirmed = self._clock()
         incident.resolved_by = by
-        onset, reason = self._onset(incident)
+        onset, reason = (from_seq, f"set by {by}") if from_seq is not None else self._onset(incident)
         incident.onset_seq, incident.onset_reason = onset, reason
         onset_entry = self.core.journal.get(onset)
         incident.t_onset = onset_entry.ts if onset_entry else None
@@ -296,7 +300,27 @@ class IncidentManager:
             "rollback_finished_seq": (incident.rollback or {}).get("finished_seq")})
         log.warning("%s: %s %s in %ss", incident.id, incident.agent, incident.status.value,
                     incident.timings()["detect_to_resolved_s"])
+        if self.repairer is not None and self.policy.response.repair and incident.exposure:
+            await self._repair(incident)
         return incident
+
+    async def _repair(self, incident: Incident) -> None:
+        """Follow-up to a confirmed incident: re-run healthy work that was built on its bad data."""
+        assert self.repairer is not None and incident.onset_seq is not None
+        exposures = self.engine.exposure(incident.agent, incident.onset_seq)
+        for candidate in self.repairer.candidates(exposures):
+            try:
+                result = await self.repairer.repair(candidate, incident=incident.id)
+            except Exception as exc:  # a failed repair must not undo the recovery itself
+                log.exception("%s: repair of %s failed", incident.id, candidate.agent)
+                incident.repairs.append({"agent": candidate.agent, "task": candidate.task, "from_read": candidate.read_seq,
+                                         "rolled_back": [], "reran": [], "outcome": f"repair failed: {exc!r}", "ok": False})
+                continue
+            incident.repairs.append(result.to_dict())
+            self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
+                "action": "repaired", "incident": incident.id, "subject": candidate.agent, **result.to_dict()})
+            if not result.ok:
+                incident.status = Status.NEEDS_ATTENTION
 
     async def release(self, incident_id: str, *, by: str = "operator") -> Incident:
         incident = self.get(incident_id)

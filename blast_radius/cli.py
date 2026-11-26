@@ -71,9 +71,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("unblock", help="lift a quarantine").add_argument("resource")
     s = sub.add_parser("incidents", help="list incidents, or show one in full")
     s.add_argument("incident_id", nargs="?")
-    for name, help_text in (("confirm", "confirm a contained incident: roll back and drop held calls"),
-                            ("release", "a false alarm: replay the held calls for real")):
-        sub.add_parser(name, help=help_text).add_argument("incident_id")
+    s = sub.add_parser("confirm", help="confirm a contained incident: roll back and drop held calls")
+    s.add_argument("incident_id")
+    s.add_argument("--from-seq", type=int, help="roll back from this journal entry instead of the detected onset")
+    sub.add_parser("release", help="a false alarm: replay the held calls for real").add_argument("incident_id")
     for name, help_text in (("freeze", "refuse every call from an agent"),
                             ("reinstate", "return an agent to normal after its incident is decided")):
         sub.add_parser(name, help=help_text).add_argument("agent")
@@ -127,7 +128,7 @@ async def _online(args: argparse.Namespace) -> Any:
             data = await client.incidents()
             return data, report.incidents(data)
         if args.command in ("confirm", "release"):
-            one = await client.incident_action(args.incident_id, args.command)
+            one = await client.incident_action(args.incident_id, args.command, from_seq=getattr(args, "from_seq", None))
             return one, report.incident(one)
         if args.command in ("freeze", "reinstate"):
             data = await client.agent_action(args.agent, args.command)

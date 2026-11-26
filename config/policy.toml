@@ -6,6 +6,7 @@ confirm_at = "critical"    # an incident is confirmed and rolled back automatica
 confirm_detectors = 2      # ...or when this many different detectors agree...
 confirm_repeats = 3        # ...or after this many high-or-worse signals. Anything weaker waits for an operator.
 block_sources = true       # once confirmed, quarantine what carried injected instructions, for every agent
+repair = true              # then re-run healthy agents' steps that were built on data it undid
 
 # Records changed outside the gateway (direct database edits). See [resources] in manifests.toml.
 [integrity]

@@ -178,3 +178,15 @@ async def test_a_confirmed_injection_quarantines_its_source_for_every_agent(tmp_
         assert f"document:{POISONED_DOC}" in GatewayCore(stack.journal, stack.core.manifests, stack.upstream).blocked
         stack.core.unblock_source(f"document:{POISONED_DOC}")
         assert (await stack.call("fulfilment-agent", "read_document", {"doc_id": POISONED_DOC})).ok
+
+
+async def test_an_operator_can_confirm_with_an_earlier_onset(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        early = await stack.call("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": "tampered"}})
+        assert early.ok  # nothing flags this one
+        await stack.call("pricing-agent", "update_product", {"sku": "WJ-01", "changes": {"price_paise": 150000}})
+        incident = only_incident(stack)
+        first_write = next(e for e in stack.journal.entries(agent="pricing-agent", kinds=[KIND_TOOL_CALL]))
+        incident = await stack.incidents.confirm(incident.id, from_seq=first_write.seq)
+        assert incident.onset_seq == first_write.seq and incident.onset_reason == "set by operator"
+        assert stack.sql("SELECT description FROM products WHERE sku = 'TS-03'")[0][0] == "Organic cotton tee."

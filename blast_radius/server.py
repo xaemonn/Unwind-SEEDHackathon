@@ -40,6 +40,7 @@ from blast_radius.llm_proxy import LlmConfig, LlmProxy
 from blast_radius.manifest import ManifestSet
 from blast_radius.monitor import Monitor
 from blast_radius.policy import Policy
+from blast_radius.repair import Repairer
 from blast_radius.rollback import RollbackEngine
 from blast_radius.upstream import McpUpstream, connect_http
 
@@ -257,7 +258,11 @@ def create_app(settings: Settings) -> Starlette:
         incident_id, action = request.path_params["incident_id"], request.path_params["action"]
         try:
             if action == "confirm":
-                incident = await incidents().confirm(incident_id)
+                body = await request.json() if await request.body() else {}
+                from_seq = body.get("from_seq") if isinstance(body, dict) else None
+                if from_seq is not None and (not isinstance(from_seq, int) or from_seq < 1):
+                    raise _BadRequest("from_seq must be a positive integer")
+                incident = await incidents().confirm(incident_id, from_seq=from_seq)
             elif action == "release":
                 incident = await incidents().release(incident_id)
             else:
@@ -340,6 +345,7 @@ def create_app(settings: Settings) -> Starlette:
                 services.update(core=core_, engine=engine_, incidents=manager)
                 if llm_config is not None:
                     services["llm"] = LlmProxy(llm_config, journal)
+                    manager.repairer = Repairer(core_, engine_, services["llm"])
                 try:
                     async with session_manager.run():
                         log.warning("gateway ready on http://%s:%s/mcp -> %s", settings.host, settings.port, settings.upstream_url)
