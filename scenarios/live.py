@@ -46,6 +46,7 @@ async def run_live(var_dir: Path, prompts: list[str], *, fresh: bool, roles: Pat
         async with ControlClient(gateway, operator_token) as control:
             await wait_ready(control, gateway_proc, var_dir / "gateway.log")
             print(f"gateway {gateway}  (tools /mcp, models /v1)   store :{STORE_PORT} (gateway-only key)   logs {var_dir}")
+            print(f"dashboard:     {gateway}/dashboard   (operator token below)")
             print(f"operator CLI:  $env:BR_OPERATOR_TOKEN=\"{operator_token}\"; .venv\\Scripts\\python -m blast_radius.cli incidents")
             if not prompts:
                 print("ready. send requests with:  .venv\\Scripts\\python -m network.run \"...\"   (Ctrl+C to stop)")

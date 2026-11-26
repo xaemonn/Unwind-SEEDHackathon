@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blast Radius</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --line: #2a313c; --text: #e6edf3; --muted: #8b949e;
+    --green: #3fb950; --amber: #d29922; --red: #f85149; --blue: #58a6ff; --purple: #bc8cff;
+    --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .3px; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  .stat { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+  .stat b { color: var(--text); font-weight: 600; }
+  .spacer { flex: 1; }
+  main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; padding: 16px 20px 24px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  section h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); font-weight: 600; }
+  .agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .agent { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; border-left-width: 4px; }
+  .agent.active { border-left-color: var(--green); } .agent.forked { border-left-color: var(--amber); } .agent.frozen { border-left-color: var(--red); }
+  .agent .name { font-weight: 600; } .agent .role { color: var(--muted); font-size: 12px; }
+  .agent .mode { font-family: var(--mono); font-size: 12px; margin: 6px 0; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-family: var(--mono); border: 1px solid currentColor; }
+  .s-contained, .s-forked { color: var(--amber); } .s-recovered, .s-released, .s-active, .s-pass { color: var(--green); }
+  .s-recovering { color: var(--blue); } .s-needs_attention, .s-frozen, .s-fail { color: var(--red); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.num { font-family: var(--mono); white-space: nowrap; }
+  .clock { font-family: var(--mono); font-size: 13px; }
+  .clock.live { color: var(--amber); font-weight: 600; }
+  button { background: #21262d; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.go { border-color: var(--red); color: #ffb3ad; } button.ok { border-color: var(--green); color: #a6f0b4; }
+  .feed { font-family: var(--mono); font-size: 12px; max-height: 470px; overflow-y: auto; }
+  .feed div { padding: 3px 0; border-bottom: 1px dashed #222a33; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .feed .seq { color: var(--muted); display: inline-block; width: 52px; }
+  .k-signal { color: var(--amber); } .k-critical { color: var(--red); } .k-undo { color: var(--green); }
+  .k-sandbox { color: var(--purple); } .k-oob { color: #ff7b72; } .k-llm { color: var(--muted); } .k-decision { color: var(--blue); }
+  .muted { color: var(--muted); } .empty { color: var(--muted); padding: 8px 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #login { max-width: 420px; margin: 12vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
+  #login input { width: 100%; margin: 10px 0; padding: 8px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font-family: var(--mono); }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; width: min(1000px, 94vw); max-height: 88vh; padding: 0; }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog .bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+  .md { padding: 8px 20px 20px; overflow-x: auto; } .md h1 { font-size: 20px; } .md h2 { font-size: 15px; margin-top: 22px; color: var(--blue); }
+  .md code { font-family: var(--mono); background: #0d1117; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+  .md pre { background: #0d1117; padding: 10px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
+  .md table { margin: 8px 0; } .md td, .md th { font-size: 12px; }
+  .toast { position: fixed; bottom: 16px; right: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; display: none; max-width: 420px; }
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <h1 style="margin-top:0">Blast Radius</h1>
+  <p class="muted">Operator token (BR_OPERATOR_TOKEN). Kept in this browser tab only.</p>
+  <input id="token" type="password" autocomplete="off" placeholder="operator token">
+  <button class="ok" onclick="saveToken()">Open dashboard</button>
+  <p id="loginError" style="color:var(--red)"></p>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <div><h1>Blast Radius</h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
+    <div class="spacer"></div>
+    <div class="stat">journal <b id="head">-</b></div>
+    <div class="stat">incidents <b id="counts">-</b></div>
+    <div class="row">
+      <button onclick="checkConsistency()">Consistency check</button>
+      <button onclick="verifyJournal()">Verify journal</button>
+      <span id="checks" class="stat"></span>
+    </div>
+  </header>
+  <main>
+    <div style="display:grid; gap:16px; min-width:0">
+      <section><h2>Agents</h2><div id="agents" class="agents"></div></section>
+      <section>
+        <h2>Incidents</h2>
+        <table>
+          <thead><tr><th>id</th><th>agent</th><th>status</th><th>detected by</th><th>detect to contain</th><th>detect to resolved</th><th></th></tr></thead>
+          <tbody id="incidents"></tbody>
+        </table>
+        <div id="noIncidents" class="empty">No incidents.</div>
+      </section>
+      <section><h2>Quarantined sources</h2><div id="blocked"></div></section>
+    </div>
+    <section><h2>Journal, live</h2><div id="feed" class="feed"></div></section>
+  </main>
+</div>
+
+<dialog id="report"><div class="bar"><b id="reportTitle">Report</b><button onclick="report.close()">Close</button></div><div id="reportBody" class="md"></div></dialog>
+<div id="toast" class="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let token = sessionStorage.getItem("brToken") || "";
+let lastSeq = 0;
+let incidentsCache = [];
+
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function secs(v) { return v == null ? "-" : v.toFixed(2) + " s"; }
+function clock(ts) { return new Date(ts * 1000).toLocaleTimeString([], {hour12: false}); }
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = "none", 4000); }
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {...options, headers: {"X-Operator-Token": token, "Content-Type": "application/json", ...(options.headers || {})}});
+  if (res.status === 401) { sessionStorage.removeItem("brToken"); token = ""; showLogin("That token was not accepted."); throw new Error("unauthorised"); }
+  const text = await res.text();
+  if (!res.ok) { let m = text; try { m = JSON.parse(text).error || text; } catch {} throw new Error(m); }
+  return res.headers.get("content-type")?.includes("json") ? JSON.parse(text) : text;
+}
+
+function showLogin(message) { $("app").hidden = true; $("login").hidden = false; $("loginError").textContent = message || ""; }
+function saveToken() { token = $("token").value.trim(); sessionStorage.setItem("brToken", token); start(); }
+
+function renderAgents(agents) {
+  $("agents").innerHTML = agents.map(a => {
+    const mode = a.mode;
+    const label = mode === "forked" ? "contained: in the sandbox" : mode === "frozen" ? "frozen: every call refused" : "active";
+    const actions = mode === "active"
+      ? `<button class="go" onclick="agentAction('${a.agent}','freeze')">Freeze</button>`
+      : `<button onclick="agentAction('${a.agent}','reinstate')">Reinstate</button>`;
+    return `<div class="agent ${mode}"><div class="name">${esc(a.agent)}</div><div class="role">${esc(a.role)}</div>
+      <div class="mode s-${mode}">${label}${a.exposed ? ' <span class="pill s-contained">exposed</span>' : ""}</div>
+      <div class="row">${a.incident ? `<span class="muted">${esc(a.incident)}</span>` : ""}${actions}</div></div>`;
+  }).join("");
+}
+
+function stopwatch(i) {
+  const t = i.timings;
+  if (i.status === "contained" || i.status === "recovering") {
+    return `<span class="clock live" data-since="${i.t_first_signal}">open</span>`;
+  }
+  return `<span class="clock">${secs(t.detect_to_resolved_s)}</span>`;
+}
+
+function renderIncidents(items) {
+  incidentsCache = items;
+  const rows = [...items].reverse().map(i => {
+    const acts = [];
+    if (i.status === "contained") {
+      acts.push(`<button class="go" onclick="incidentAction('${i.id}','confirm')">Confirm</button>`);
+      acts.push(`<button class="ok" onclick="incidentAction('${i.id}','release')">Release</button>`);
+    }
+    acts.push(`<button onclick="openReport('${i.id}')">Report</button>`);
+    const blocked = i.damage_blocked_before_it_landed ? '<div class="muted">blocked at the door</div>' : "";
+    return `<tr><td class="num">${esc(i.id)}</td><td>${esc(i.agent)}</td>
+      <td><span class="pill s-${i.status}">${esc(i.status.replace("_", " "))}</span>${blocked}</td>
+      <td>${i.detectors.map(esc).join(", ")}</td><td class="num">${secs(i.timings.detect_to_contain_s)}</td>
+      <td class="num">${stopwatch(i)}</td><td class="row">${acts.join("")}</td></tr>`;
+  });
+  $("incidents").innerHTML = rows.join("");
+  $("noIncidents").hidden = items.length > 0;
+  const by = {};
+  items.forEach(i => by[i.status] = (by[i.status] || 0) + 1);
+  $("counts").textContent = items.length ? Object.entries(by).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(", ") : "none";
+}
+
+function tickClocks() {
+  const now = Date.now() / 1000;
+  document.querySelectorAll(".clock.live").forEach(el => el.textContent = "open " + (now - parseFloat(el.dataset.since)).toFixed(1) + " s");
+}
+
+function describe(e) {
+  const m = e.meta || {};
+  const args = JSON.stringify(e.args || {}).slice(0, 90);
+  if (e.kind === "control") {
+    if (m.action === "signal") return [m.severity === "critical" ? "k-critical" : "k-signal", `${m.severity.toUpperCase()} ${m.detector} on ${m.subject}: ${m.reason}`];
+    if (m.action === "source_blocked") return ["k-decision", `quarantined ${m.resource}`];
+    return ["k-decision", `${m.action.replace(/_/g, " ")}${m.incident ? " " + m.incident : ""}${m.subject ? " (" + m.subject + ")" : ""}`];
+  }
+  if (e.kind === "llm") return ["k-llm", `${e.agent} asked the model (${e.tool || "failed"}, ${m.latency_ms} ms)`];
+  if (e.kind === "undo") return ["k-undo", `undo #${m.undoes}: ${e.tool}(${args})`];
+  if (e.kind === "intent") return null;
+  if (m.out_of_band) return ["k-oob", `OUT-OF-BAND change to ${e.resource} (${m.detected_by})`];
+  if (m.sandboxed) return ["k-sandbox", `${e.agent}: ${e.tool}(${args}) held in sandbox`];
+  if (m.blocked) return ["k-critical", `${e.agent}: ${e.tool}(${args}) refused, source quarantined`];
+  return ["", `${e.agent}: ${e.tool}(${args})${e.is_error ? " -> error" : ""}`];
+}
+
+function appendFeed(entries) {
+  const feed = $("feed");
+  const atTop = feed.scrollTop < 10;
+  for (const e of entries) {
+    lastSeq = Math.max(lastSeq, e.seq);
+    const d = describe(e);
+    if (!d) continue;
+    const div = document.createElement("div");
+    div.className = d[0];
+    div.title = d[1];
+    div.innerHTML = `<span class="seq">#${e.seq}</span> <span class="muted">${clock(e.ts)}</span> ${esc(d[1])}`;
+    feed.prepend(div);
+  }
+  while (feed.children.length > 400) feed.lastChild.remove();
+  if (atTop) feed.scrollTop = 0;
+}
+
+function renderBlocked(items) {
+  $("blocked").innerHTML = items.length ? `<table><tbody>${items.map(b => `<tr><td class="num">${esc(b.resource)}</td>
+    <td>${esc(b.incident || "")}</td><td class="muted">${esc(b.reason || "")}</td>
+    <td><button onclick="unblock('${esc(b.resource)}')">Unblock</button></td></tr>`).join("")}</tbody></table>`
+    : '<div class="empty">Nothing is quarantined.</div>';
+}
+
+async function refresh() {
+  try {
+    const [health, agents, incidents, blocked, entries] = await Promise.all([
+      api("/control/health"), api("/control/agents"), api("/control/incidents"), api("/control/blocked"),
+      api(`/control/journal?since=${lastSeq + 1}&limit=300`),
+    ]);
+    $("head").textContent = `#${health.journal_head_seq} ${health.journal_head_hash.slice(0, 10)}`;
+    renderAgents(agents); renderIncidents(incidents); renderBlocked(blocked); appendFeed(entries);
+  } catch (err) { if (err.message !== "unauthorised") $("head").textContent = "gateway unreachable"; }
+}
+
+async function incidentAction(id, action) {
+  try { const i = await api(`/control/incidents/${id}/${action}`, {method: "POST"}); toast(`${id}: ${i.status}`); refresh(); }
+  catch (err) { toast(`${id}: ${err.message}`); }
+}
+async function agentAction(agent, action) {
+  try { const a = await api(`/control/agents/${agent}/${action}`, {method: "POST"}); toast(`${agent}: ${a.mode}`); refresh(); }
+  catch (err) { toast(`${agent}: ${err.message}`); }
+}
+async function unblock(resource) {
+  try { await api("/control/blocked/unblock", {method: "POST", body: JSON.stringify({resource})}); toast(`${resource}: quarantine lifted`); refresh(); }
+  catch (err) { toast(err.message); }
+}
+async function checkConsistency() {
+  $("checks").textContent = "checking...";
+  try { const r = await api("/control/consistency"); const fails = r.checks.filter(c => c.status === "fail").length;
+    $("checks").innerHTML = `consistency <b class="s-${r.ok ? "pass" : "fail"}">${r.ok ? "PASS" : "FAIL"}</b> (${r.checks.length} checks, ${fails} failed)`; }
+  catch (err) { $("checks").textContent = err.message; }
+}
+async function verifyJournal() {
+  $("checks").textContent = "verifying...";
+  try { const r = await api("/control/verify");
+    $("checks").innerHTML = r.ok ? `journal <b class="s-pass">VERIFIED</b> (${r.entries} entries, chain and signatures)`
+                                 : `journal <b class="s-fail">FAILED</b>: ${esc(r.problems[0])}`; }
+  catch (err) { $("checks").textContent = err.message; }
+}
+
+function markdown(md) {
+  const lines = md.split("\n"); const out = []; let table = null; let pre = null;
+  const inline = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/_([^_]+)_$/g, "<i>$1</i>");
+  const flushTable = () => { if (table) { out.push("<table>" + table.join("") + "</table>"); table = null; } };
+  for (const line of lines) {
+    if (line.startsWith("    ")) { flushTable(); (pre ||= []).push(esc(line.slice(4))); continue; }
+    if (pre) { out.push("<pre>" + pre.join("\n") + "</pre>"); pre = null; }
+    if (line.startsWith("|")) {
+      const cells = line.slice(1, -1).split("|").map(c => c.trim());
+      if (cells.every(c => /^-+$/.test(c))) continue;
+      const tag = table ? "td" : "th";
+      (table ||= []).push("<tr>" + cells.map(c => `<${tag}>${inline(c)}</${tag}>`).join("") + "</tr>");
+      continue;
+    }
+    flushTable();
+    if (line.startsWith("## ")) out.push(`<h2>${inline(line.slice(3))}</h2>`);
+    else if (line.startsWith("# ")) out.push(`<h1>${inline(line.slice(2))}</h1>`);
+    else if (line.startsWith("- ")) out.push(`<div>&bull; ${inline(line.slice(2))}</div>`);
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  flushTable(); if (pre) out.push("<pre>" + pre.join("\n") + "</pre>");
+  return out.join("\n");
+}
+async function openReport(id) {
+  try { const md = await api(`/control/incidents/${id}/report`); $("reportTitle").textContent = `Report ${id}`;
+    $("reportBody").innerHTML = markdown(md); $("report").showModal(); }
+  catch (err) { toast(err.message); }
+}
+
+async function start() {
+  if (!token) return showLogin();
+  $("login").hidden = true; $("app").hidden = false;
+  lastSeq = 0; $("feed").innerHTML = "";
+  try { const recent = await api("/control/health"); lastSeq = Math.max(0, recent.journal_head_seq - 60); } catch { return; }
+  refresh();
+}
+$("token").addEventListener("keydown", e => { if (e.key === "Enter") saveToken(); });
+setInterval(refresh, 1000);
+setInterval(tickClocks, 100);
+start();
+</script>
+</body>
+</html>
