@@ -114,6 +114,11 @@ def public_path(private_key_path: Path) -> Path:
     return private_key_path.with_name(private_key_path.stem + ".pub.pem")
 
 
+def key_fingerprint(public_key: Ed25519PublicKey) -> str:
+    raw = public_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 def load_public_key(path: Path | str) -> Ed25519PublicKey:
     key = serialization.load_pem_public_key(Path(path).read_bytes())
     if not isinstance(key, Ed25519PublicKey):

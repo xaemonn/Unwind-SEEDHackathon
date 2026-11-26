@@ -75,5 +75,11 @@ class ControlClient:
     async def incident(self, incident_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/control/incidents/{incident_id}")
 
+    async def incident_report(self, incident_id: str) -> str:
+        response = await self._http.get(f"/control/incidents/{incident_id}/report")
+        if response.status_code >= 400:
+            raise ControlError(response.status_code, response.text)
+        return response.text
+
     async def incident_action(self, incident_id: str, action: str) -> dict[str, Any]:
         return await self._request("POST", f"/control/incidents/{incident_id}/{action}")

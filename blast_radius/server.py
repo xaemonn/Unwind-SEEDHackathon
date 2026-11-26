@@ -32,9 +32,10 @@ from blast_radius.config import Settings
 from blast_radius.envfile import load_env_file
 from blast_radius.core import GatewayCore
 from blast_radius.identity import AgentRegistry
+from blast_radius.incident_report import render as render_report
 from blast_radius.incidents import AgentMode, IncidentError, IncidentManager
 from blast_radius.integrity import IntegrityWatcher
-from blast_radius.journal import Journal, JournalSigner, public_path, verify_journal
+from blast_radius.journal import Journal, JournalSigner, key_fingerprint, public_path, verify_journal
 from blast_radius.llm_proxy import LlmConfig, LlmProxy
 from blast_radius.manifest import ManifestSet
 from blast_radius.monitor import Monitor
@@ -235,6 +236,18 @@ def create_app(settings: Settings) -> Starlette:
         return _incident_json(lambda: incidents().get(request.path_params["incident_id"]))
 
     @operator_only
+    async def incident_report(request: Request) -> Response:
+        try:
+            incident = incidents().get(request.path_params["incident_id"]).to_dict()
+        except IncidentError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        since = max(1, min([incident["onset_seq"] or incident["opened_seq"], *[s["seq"] for s in incident["signals"]]]) - 1)
+        entries = [e.to_dict() for e in journal.entries(since_seq=since)]
+        text = render_report(incident, entries, head=journal.head(), key_fingerprint=key_fingerprint(journal.public_key),
+                             journal_path=str(settings.journal_path), public_key_path=str(public_path(settings.signing_key_path)))
+        return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
+
+    @operator_only
     async def incident_action(request: Request) -> Response:
         incident_id, action = request.path_params["incident_id"], request.path_params["action"]
         try:
@@ -354,6 +367,7 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/agents/{agent}/{action}", agent_action, methods=["POST"]),
             Route("/control/incidents", list_incidents),
             Route("/control/incidents/{incident_id}", get_incident),
+            Route("/control/incidents/{incident_id}/report", incident_report, methods=["GET"]),
             Route("/control/incidents/{incident_id}/{action}", incident_action, methods=["POST"]),
         ],
         lifespan=lifespan,

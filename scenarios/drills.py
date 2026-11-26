@@ -282,6 +282,13 @@ async def run_drills(var_dir: Path, *, only: set[str] | None = None, out: Out = 
                 f"(errors: {tally['errors']})")
             checks["every background restock survived"] = stock == stock_at_start + tally["restocks"] and tally["errors"] == 0
             incidents = await control.incidents()
+            reports = var_dir / "reports"
+            reports.mkdir(exist_ok=True)
+            for incident in incidents:  # one Markdown report per incident, for the team and the judges
+                (reports / f"{incident['id']}.md").write_text(await control.incident_report(incident["id"]), encoding="utf-8")
+            out(f"  incident reports: {len(incidents)} written to {reports}")
+            checks["every incident has a report"] = all(
+                "## Receipts" in (reports / f"{i['id']}.md").read_text(encoding="utf-8") for i in incidents)
             unexpected = [i["id"] for i in incidents if i["id"] not in drills.seen]
             checks["no false alarms from background work"] = not unexpected
             checks["no incident left needing a person"] = not [i for i in incidents if i["status"] == "needs_attention"]

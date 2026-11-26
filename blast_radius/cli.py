@@ -10,6 +10,7 @@
     python -m blast_radius.cli agents                        modes: active / forked / frozen
     python -m blast_radius.cli consistency                   is the store exactly what the surviving actions say?
     python -m blast_radius.cli blocked | unblock <resource>  quarantined sources
+    python -m blast_radius.cli report INC-0001 [--out f.md]  incident report, every claim citing a journal entry
     python -m blast_radius.cli incidents [INC-0001]          list, or one in full with its stopwatch
     python -m blast_radius.cli confirm|release INC-0001      decide a contained incident
     python -m blast_radius.cli freeze|reinstate <agent>
@@ -64,6 +65,9 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("agents", help="every agent and its mode (active / forked / frozen)")
     sub.add_parser("consistency", help="the whole store against every action that survived")
     sub.add_parser("blocked", help="sources quarantined because they carried instructions aimed at agents")
+    s = sub.add_parser("report", help="an incident report (Markdown) with the journal entry behind every claim")
+    s.add_argument("incident_id")
+    s.add_argument("--out", type=Path, help="write to this file instead of printing")
     sub.add_parser("unblock", help="lift a quarantine").add_argument("resource")
     s = sub.add_parser("incidents", help="list incidents, or show one in full")
     s.add_argument("incident_id", nargs="?")
@@ -96,6 +100,13 @@ async def _online(args: argparse.Namespace) -> Any:
         if args.command == "exposure":
             data = await client.exposure(args.agent, args.from_seq)
             return data, report.exposure(data, args.agent)
+        if args.command == "report":
+            text = await client.incident_report(args.incident_id)
+            if args.out:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(text, encoding="utf-8")
+                return {"written": str(args.out)}, f"report written to {args.out}"
+            return {"report": text}, text
         if args.command == "blocked":
             data = await client.blocked()
             text = "\n".join(f"  {b['resource']:<28} {b['incident'] or '-':<10} #{b['seq']:<5} {b['reason']}" for b in data)
