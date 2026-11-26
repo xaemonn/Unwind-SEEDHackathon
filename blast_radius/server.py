@@ -29,11 +29,13 @@ from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
 from blast_radius.config import Settings
+from blast_radius.envfile import load_env_file
 from blast_radius.core import GatewayCore
 from blast_radius.identity import AgentRegistry
-from blast_radius.incidents import IncidentError, IncidentManager
+from blast_radius.incidents import AgentMode, IncidentError, IncidentManager
 from blast_radius.integrity import IntegrityWatcher
 from blast_radius.journal import Journal, JournalSigner, public_path, verify_journal
+from blast_radius.llm_proxy import LlmConfig, LlmProxy
 from blast_radius.manifest import ManifestSet
 from blast_radius.monitor import Monitor
 from blast_radius.policy import Policy
@@ -84,6 +86,7 @@ def create_app(settings: Settings) -> Starlette:
     registry = AgentRegistry.from_toml(settings.agents_path)
     manifests = ManifestSet.from_toml(settings.manifests_path)
     policy = Policy.from_toml(settings.policy_path)
+    llm_config = LlmConfig.from_toml(settings.llm_path) if settings.llm_path.exists() else None
     journal = Journal(settings.journal_path, JournalSigner.load_or_create(settings.signing_key_path))
     services: dict[str, Any] = {}  # filled in by the lifespan once the upstream is connected
 
@@ -255,6 +258,38 @@ def create_app(settings: Settings) -> Starlette:
         except IncidentError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
 
+    # ------------------------------------------------------------------ model endpoint for agents
+    def _agent_or_401(request: Request) -> str | JSONResponse:
+        identity = registry.authenticate(request.headers.get("authorization"))
+        if identity is None:
+            return JSONResponse({"error": {"message": "unknown or missing agent key"}}, status_code=401)
+        return identity.id
+
+    async def chat_completions(request: Request) -> Response:
+        agent = _agent_or_401(request)
+        if isinstance(agent, JSONResponse):
+            return agent
+        proxy: LlmProxy | None = services.get("llm")
+        if proxy is None:
+            return JSONResponse({"error": {"message": "no model providers configured"}}, status_code=503)
+        if "incidents" in services and incidents().mode(agent) is AgentMode.FROZEN:
+            return JSONResponse({"error": {"message": f"{agent} is frozen by an operator"}}, status_code=403)
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": {"message": "body must be JSON"}}, status_code=400)
+        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            return JSONResponse({"error": {"message": "expected an object with a 'messages' list"}}, status_code=400)
+        status, data = await proxy.complete(agent, body, task=request.headers.get("x-task-id"))
+        return JSONResponse(data, status_code=status)
+
+    async def list_models(request: Request) -> Response:
+        agent = _agent_or_401(request)
+        if isinstance(agent, JSONResponse):
+            return agent
+        routes = sorted(llm_config.routes) if llm_config else []
+        return JSONResponse({"object": "list", "data": [{"id": r, "object": "model", "owned_by": "blast-radius"} for r in routes]})
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         try:
@@ -273,6 +308,8 @@ def create_app(settings: Settings) -> Starlette:
                 else:
                     log.warning("guard is OFF: no detection or containment, receipts and manual rollback only")
                 services.update(core=core_, engine=engine_, incidents=manager)
+                if llm_config is not None:
+                    services["llm"] = LlmProxy(llm_config, journal)
                 try:
                     async with session_manager.run():
                         log.warning("gateway ready on http://%s:%s/mcp -> %s", settings.host, settings.port, settings.upstream_url)
@@ -280,6 +317,8 @@ def create_app(settings: Settings) -> Starlette:
                 finally:
                     if watch_task is not None:
                         watch_task.cancel()
+                    if "llm" in services:
+                        await services["llm"].aclose()
         finally:
             journal.close()
 
@@ -295,6 +334,8 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/recovery", recovery, methods=["POST"]),
             Route("/control/exposure", exposure, methods=["POST"]),
             Route("/control/consistency", consistency),
+            Route("/v1/chat/completions", chat_completions, methods=["POST"]),
+            Route("/v1/models", list_models),
             Route("/control/agents", list_agents),
             Route("/control/agents/{agent}/{action}", agent_action, methods=["POST"]),
             Route("/control/incidents", list_incidents),
@@ -318,6 +359,9 @@ def main() -> None:
     parser.add_argument("--no-guard", action="store_true", help="receipts and manual rollback only (v0 behaviour)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    loaded = load_env_file(".env")  # provider keys; only names are ever logged
+    if loaded:
+        log.warning("loaded %s from .env", ", ".join(loaded))
     settings = Settings.load(host=args.host, port=args.port, upstream_url=args.upstream_url, var_dir=args.var_dir,
                              guard=False if args.no_guard else None)
     if not settings.operator_token:

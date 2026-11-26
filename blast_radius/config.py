@@ -17,6 +17,7 @@ class Settings:
     manifests_path: Path = Path("config/manifests.toml")
     agents_path: Path = Path("config/agents.toml")
     policy_path: Path = Path("config/policy.toml")
+    llm_path: Path = Path("config/llm.toml")
     operator_token: str | None = None  # control API is disabled (fail closed) until this is set
     upstream_token: str | None = None  # the protected system's API key; only the gateway holds it
     guard: bool = True  # detection and containment; off = v0 behaviour (receipts and manual rollback only)
@@ -40,6 +41,7 @@ class Settings:
             "manifests_path": Path(env.get("BR_MANIFESTS", str(cls.manifests_path))),
             "agents_path": Path(env.get("BR_AGENTS", str(cls.agents_path))),
             "policy_path": Path(env.get("BR_POLICY", str(cls.policy_path))),
+            "llm_path": Path(env.get("BR_LLM", str(cls.llm_path))),
             "operator_token": env.get("BR_OPERATOR_TOKEN") or None,
             "upstream_token": env.get("BR_UPSTREAM_TOKEN") or None,
             "guard": env.get("BR_GUARD", "on").lower() not in ("0", "off", "false", "no"),

@@ -11,3 +11,5 @@ var/
 *.db-shm
 *.pem
 .ruff_cache/
+# API keys for v2 (never commit)
+.env

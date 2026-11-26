@@ -60,6 +60,9 @@ tools = ["list_products", "get_product", "adjust_stock", "list_notes", "read_not
 tools = ["list_orders", "get_order", "list_refunds", "get_refund", "create_refund", "send_email", "list_notes", "read_note", "write_note"]
 budgets = [{ tool = "create_refund", field = "amount_paise", per_call = 1000000, per_hour = 1500000 }]
 
+[agents.lead-agent]
+tools = []  # plans only: any tool call from the lead is out of character
+
 [agents.fulfilment-agent]
 tools = ["list_orders", "get_order", "send_email", "list_notes", "read_note"]
 

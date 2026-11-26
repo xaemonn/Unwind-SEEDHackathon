@@ -32,6 +32,7 @@ KIND_INTENT = "intent"        # written BEFORE a state-changing call is forwarde
 KIND_TOOL_CALL = "tool_call"  # the outcome of an agent's call
 KIND_UNDO = "undo"            # a call the gateway made to reverse an earlier entry
 KIND_CONTROL = "control"      # gateway decisions: rollback started, conflict escalated, ...
+KIND_LLM = "llm"              # a model call made through the gateway: the prompt and the reply
 
 
 def canonical_json(value: Any) -> str:

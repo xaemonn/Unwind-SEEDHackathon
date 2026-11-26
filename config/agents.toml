@@ -28,3 +28,8 @@ key_sha256 = "5ffd5fa2310efe7aa00e551ac62c10075491470c016e28ff2b7802baeb9dd99c"
 role = "fulfilment"
 description = "Ships orders (idle in the v0 story)."
 key_sha256 = "6e42dbd62db9dbb66d26c50a8b2628da757449bc10b591dd8d49829754611025"
+
+[agents.lead-agent]
+role = "lead"
+description = "Turns a request into steps for the specialist agents. Uses the model only, never tools."
+key_sha256 = "603c0344b560b7005248281fa2f254df147a49ed13a14b1145bc509660603253"
