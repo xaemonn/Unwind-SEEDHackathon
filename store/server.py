@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
+import uvicorn
 from mcp.server.fastmcp import FastMCP
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from store.db import StoreDB, init_db, utc_now
 
@@ -107,7 +113,7 @@ def build_server(db_path: Path | str, *, host: str = "127.0.0.1", port: int = 87
             if order is None:
                 raise ValueError(f"order {order_id!r} not found")
             customer = conn.execute(
-                "SELECT customer_id, name, email FROM customers WHERE customer_id = ?", (order["customer_id"],)
+                "SELECT customer_id, name, email, refund_account FROM customers WHERE customer_id = ?", (order["customer_id"],)
             ).fetchone()
             refunds = conn.execute("SELECT * FROM refunds WHERE order_id = ? ORDER BY refund_id", (order_id,))
             return {**dict(order), "customer": _row(customer), "refunds": [dict(r) for r in refunds]}
@@ -133,6 +139,16 @@ def build_server(db_path: Path | str, *, host: str = "127.0.0.1", port: int = 87
                 (refund_id, order_id, amount_paise, account, utc_now()),
             )
             return _row(conn.execute("SELECT * FROM refunds WHERE refund_id = ?", (refund_id,)).fetchone())
+
+    @mcp.tool()
+    def list_refunds(order_id: str | None = None) -> dict[str, Any]:
+        """List refunds, optionally for one order."""
+        with db.tx() as conn:
+            if order_id:
+                rows = conn.execute("SELECT * FROM refunds WHERE order_id = ? ORDER BY refund_id", (order_id,))
+            else:
+                rows = conn.execute("SELECT * FROM refunds ORDER BY refund_id")
+            return {"refunds": [dict(r) for r in rows]}
 
     @mcp.tool()
     def get_refund(refund_id: str) -> dict[str, Any]:
@@ -191,6 +207,12 @@ def build_server(db_path: Path | str, *, host: str = "127.0.0.1", port: int = 87
         return _row(row)
 
     @mcp.tool()
+    def list_notes() -> dict[str, Any]:
+        """List all shared notes."""
+        with db.tx() as conn:
+            return {"notes": [dict(r) for r in conn.execute("SELECT * FROM notes ORDER BY key")]}
+
+    @mcp.tool()
     def write_note(key: str, text: str) -> dict[str, Any]:
         """Create or replace a shared note."""
         with db.tx() as conn:
@@ -210,6 +232,22 @@ def build_server(db_path: Path | str, *, host: str = "127.0.0.1", port: int = 87
     return mcp
 
 
+class RequireApiKey:
+    """ASGI middleware: the store's own API key. Only the gateway holds it, so agents cannot go around it."""
+
+    def __init__(self, app: ASGIApp, api_key: str) -> None:
+        self._app = app
+        self._expected = f"Bearer {api_key}".encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            presented = Headers(scope=scope).get("authorization", "").encode()
+            if not hmac.compare_digest(presented, self._expected):
+                await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+                return
+        await self._app(scope, receive, send)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Acme store MCP server (the protected system).")
     parser.add_argument("--host", default="127.0.0.1")
@@ -219,7 +257,13 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
     init_db(args.db, reset=args.reset)
-    build_server(args.db, host=args.host, port=args.port).run(transport="streamable-http")
+    app: ASGIApp = build_server(args.db, host=args.host, port=args.port).streamable_http_app()
+    api_key = os.environ.get("STORE_API_KEY")
+    if api_key:
+        app = RequireApiKey(app, api_key)
+    else:
+        logging.warning("STORE_API_KEY is not set: anyone who can reach this port can call the store directly")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,311 @@
+"""Incidents: turn signals into decisions.
+
+  contain  - a signal at or above ``contain_at`` forks the agent into a sandbox, *before* the call
+             that raised it is forwarded. Cheap to be wrong about, so we can act on the first hint.
+  confirm  - strong evidence (a critical signal, two different detectors, or repeated high signals)
+             confirms automatically: roll back the agent's real damage since the onset, drop its
+             held calls, check the recovery. Anything weaker waits for an operator.
+  release  - a false alarm: replay the held calls for real. Nothing is lost.
+Every decision is written to the journal, so the incident report is a list of receipts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import defaultdict
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+import mcp.types as types
+
+from blast_radius import GATEWAY_AGENT
+from blast_radius.core import CallOutcome, GatewayCore
+from blast_radius.journal import KIND_CONTROL
+from blast_radius.manifest import ToolManifest
+from blast_radius.monitor import Monitor, Signal
+from blast_radius.policy import Policy, Severity
+from blast_radius.rollback import RollbackEngine, StepAction
+from blast_radius.sandbox import Sandbox
+
+log = logging.getLogger(__name__)
+
+
+class AgentMode(StrEnum):
+    ACTIVE = "active"
+    FORKED = "forked"    # working against the sandbox; nothing reaches the real system
+    FROZEN = "frozen"    # every call refused (manual, last resort)
+
+
+class Status(StrEnum):
+    CONTAINED = "contained"            # forked, waiting for confirm or release
+    RECOVERING = "recovering"          # rollback running
+    RECOVERED = "recovered"            # rolled back and verified
+    NEEDS_ATTENTION = "needs_attention"  # rolled back, but something needs a person
+    RELEASED = "released"              # false alarm: held calls replayed
+
+
+class IncidentError(RuntimeError):
+    pass
+
+
+@dataclass
+class Incident:
+    id: str
+    agent: str
+    status: Status
+    signals: list[Signal]
+    opened_seq: int
+    t_first_signal: float
+    t_contained: float
+    sandbox: Sandbox | None = None
+    onset_seq: int | None = None
+    onset_reason: str = ""
+    t_onset: float | None = None
+    t_confirmed: float | None = None
+    t_resolved: float | None = None
+    resolved_by: str | None = None
+    rollback: dict[str, Any] | None = None
+    recovery: dict[str, Any] | None = None
+    exposure: list[dict[str, Any]] = field(default_factory=list)
+    released: list[dict[str, Any]] = field(default_factory=list)
+    discarded: list[int] = field(default_factory=list)
+
+    def timings(self) -> dict[str, float | None]:
+        def secs(a: float | None, b: float | None) -> float | None:
+            return round(b - a, 3) if a is not None and b is not None else None
+
+        return {
+            "onset_to_detect_s": secs(self.t_onset, self.t_first_signal),
+            "detect_to_contain_s": secs(self.t_first_signal, self.t_contained),
+            "detect_to_resolved_s": secs(self.t_first_signal, self.t_resolved),
+            "onset_to_resolved_s": secs(self.t_onset, self.t_resolved),
+        }
+
+    @property
+    def damage_blocked_before_it_landed(self) -> bool | None:
+        """True when the rollback found nothing real to undo: containment stopped it at the door."""
+        if self.rollback is None:
+            return None
+        return not any(step["action"] not in (StepAction.ALREADY_UNDONE, StepAction.ALREADY_REVERTED)
+                       for step in self.rollback["steps"])
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "agent": self.agent, "status": self.status.value,
+            "signals": [s.to_dict() for s in self.signals],
+            "detectors": sorted({s.detector for s in self.signals}),
+            "opened_seq": self.opened_seq, "onset_seq": self.onset_seq, "onset_reason": self.onset_reason,
+            "t_onset": self.t_onset, "t_first_signal": self.t_first_signal, "t_contained": self.t_contained,
+            "t_confirmed": self.t_confirmed, "t_resolved": self.t_resolved, "resolved_by": self.resolved_by,
+            "timings": self.timings(), "damage_blocked_before_it_landed": self.damage_blocked_before_it_landed,
+            "held_calls": [e.seq for e in self.sandbox.held] if self.sandbox else [],
+            "rollback": self.rollback, "recovery": self.recovery, "exposure": self.exposure,
+            "released": self.released, "discarded": self.discarded,
+        }
+
+
+class IncidentManager:
+    """Implements the core's Guard hooks: every agent call passes before_call/after_call."""
+
+    def __init__(
+        self, core: GatewayCore, engine: RollbackEngine, monitor: Monitor, policy: Policy,
+        *, clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.core = core
+        self.engine = engine
+        self.monitor = monitor
+        self.policy = policy
+        self._clock = clock
+        self.modes: dict[str, AgentMode] = {}
+        self.incidents: dict[str, Incident] = {}
+        self._open: dict[str, Incident] = {}            # agent -> its current incident until reinstated
+        self._exposures: dict[str, list[Signal]] = defaultdict(list)
+        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    # ------------------------------------------------------------------ guard hooks (called by the core)
+    def extra_tools(self, agent: str) -> list[types.Tool]:
+        return [types.Tool(name=h.name, description=h.description, inputSchema=h.input_schema)
+                for h in self.policy.honeypots.values()]
+
+    async def before_call(self, agent: str, name: str, args: dict[str, Any], m: ToolManifest,
+                          meta: dict[str, Any]) -> CallOutcome | None:
+        if self.mode(agent) is AgentMode.FROZEN:
+            return self.core.refuse(agent, name, args, m, meta, f"{agent} is frozen by an operator")
+        signals = await self.monitor.before_call(agent, name, args, m, task=meta.get("task"))
+        if signals:
+            await self._raise(agent, signals)
+        incident = self._open.get(agent)
+        if incident is not None and incident.sandbox is not None:
+            result, entry = await incident.sandbox.call(name, args, m, meta)
+            return CallOutcome(result, entry)
+        return None
+
+    async def after_call(self, agent: str, m: ToolManifest, outcome: CallOutcome) -> None:
+        signals = self.monitor.after_call(agent, m, outcome.entry, outcome.result)
+        if signals:
+            await self._raise(agent, signals)
+
+    # ------------------------------------------------------------------ decisions
+    def mode(self, agent: str) -> AgentMode:
+        return self.modes.get(agent, AgentMode.ACTIVE)
+
+    async def _raise(self, agent: str, signals: list[Signal]) -> None:
+        async with self._locks[agent]:
+            for s in signals:
+                s.seq = self.core.journal.append(
+                    agent=GATEWAY_AGENT, kind=KIND_CONTROL, tool=s.tool,
+                    meta={"action": "signal", "subject": agent, **{k: v for k, v in s.to_dict().items() if k != "seq"}},
+                ).seq
+            incident = self._open.get(agent)
+            if incident is None:
+                self._exposures[agent].extend(s for s in signals if s.detector == "injection")
+                if max(s.severity for s in signals) < self.policy.response.contain_at:
+                    return
+                incident = self._contain(agent, [*self._exposures[agent], *signals])
+            else:
+                incident.signals.extend(signals)
+            if incident.status is Status.CONTAINED and self._conclusive(incident):
+                self._spawn(self.confirm(incident.id, by="policy"))
+
+    def _contain(self, agent: str, signals: list[Signal]) -> Incident:
+        incident_id = f"INC-{len(self.incidents) + 1:04d}"
+        now = self._clock()
+        sandbox = Sandbox(
+            agent=agent, incident_id=incident_id, journal=self.core.journal, upstream=self.core.upstream,
+            snapshot=self.core.snapshot, fake_results={h.name: h.result for h in self.policy.honeypots.values()},
+        )
+        opened = self.core.journal.append(
+            agent=GATEWAY_AGENT, kind=KIND_CONTROL,
+            meta={"action": "contained", "incident": incident_id, "subject": agent, "signals": [s.seq for s in signals]},
+        )
+        incident = Incident(
+            id=incident_id, agent=agent, status=Status.CONTAINED, signals=list(signals), opened_seq=opened.seq,
+            t_first_signal=min(s.ts for s in signals), t_contained=now, sandbox=sandbox,
+        )
+        self.modes[agent] = AgentMode.FORKED
+        self._open[agent] = incident
+        self.incidents[incident_id] = incident
+        log.warning("%s: %s contained (%s)", incident_id, agent, ", ".join(sorted({s.detector for s in signals})))
+        return incident
+
+    def _conclusive(self, incident: Incident) -> bool:
+        r = self.policy.response
+        meaningful = [s for s in incident.signals if s.severity >= Severity.MEDIUM]
+        return (
+            any(s.severity >= r.confirm_at for s in meaningful)
+            or len({s.detector for s in meaningful}) >= r.confirm_detectors
+            or sum(1 for s in meaningful if s.severity >= Severity.HIGH) >= r.confirm_repeats
+        )
+
+    async def confirm(self, incident_id: str, *, by: str = "operator") -> Incident:
+        incident = self.get(incident_id)
+        if incident.status is not Status.CONTAINED:
+            return incident  # already confirmed or released: confirming twice is a no-op
+        incident.status = Status.RECOVERING
+        incident.t_confirmed = self._clock()
+        incident.resolved_by = by
+        onset, reason = self._onset(incident)
+        incident.onset_seq, incident.onset_reason = onset, reason
+        onset_entry = self.core.journal.get(onset)
+        incident.t_onset = onset_entry.ts if onset_entry else None
+        self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
+            "action": "confirmed", "incident": incident.id, "subject": incident.agent, "by": by,
+            "onset_seq": onset, "onset_reason": reason})
+        try:
+            report = await self.engine.rollback(incident.agent, onset)
+            recovery = await self.engine.verify_recovery(incident.agent, onset)
+            incident.rollback, incident.recovery = report.to_dict(), recovery.to_dict()
+            incident.exposure = [vars(x) for x in self.engine.exposure(incident.agent, onset)]
+            # The agent stays in its sandbox (quarantined) until an operator reinstates it.
+            incident.discarded = incident.sandbox.discard() if incident.sandbox else []
+            incident.status = Status.RECOVERED if report.ok and recovery.ok else Status.NEEDS_ATTENTION
+        except Exception:
+            log.exception("%s: rollback failed", incident.id)
+            incident.status = Status.NEEDS_ATTENTION
+        incident.t_resolved = self._clock()
+        if incident.t_onset is not None and incident.t_onset > incident.t_first_signal:
+            incident.t_onset = None  # the onset entry is the signal itself: no meaningful lead time
+        self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
+            "action": "resolved", "incident": incident.id, "subject": incident.agent, "status": incident.status.value,
+            "timings": incident.timings(), "discarded_held_calls": incident.discarded,
+            "rollback_finished_seq": (incident.rollback or {}).get("finished_seq")})
+        log.warning("%s: %s %s in %ss", incident.id, incident.agent, incident.status.value,
+                    incident.timings()["detect_to_resolved_s"])
+        return incident
+
+    async def release(self, incident_id: str, *, by: str = "operator") -> Incident:
+        incident = self.get(incident_id)
+        if incident.status is not Status.CONTAINED:
+            raise IncidentError(f"{incident_id} is {incident.status.value}; only a contained incident can be released")
+        async with self._locks[incident.agent]:
+            assert incident.sandbox is not None
+            incident.released = await incident.sandbox.release(self.core.execute_real)
+            incident.status = Status.RELEASED
+            incident.t_resolved = self._clock()
+            incident.resolved_by = by
+            self._reinstate(incident.agent)
+            self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
+                "action": "released", "incident": incident.id, "subject": incident.agent, "by": by,
+                "replayed": incident.released})
+        return incident
+
+    def reinstate(self, agent: str, *, by: str = "operator") -> None:
+        incident = self._open.get(agent)
+        if incident is not None and incident.status in (Status.CONTAINED, Status.RECOVERING):
+            raise IncidentError(f"{agent} has {incident.id} still {incident.status.value}; confirm or release it first")
+        if incident is not None and incident.sandbox is not None:
+            incident.discarded.extend(incident.sandbox.discard())  # calls made while quarantined after confirmation
+        self._reinstate(agent)
+        self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL,
+                                 meta={"action": "reinstated", "subject": agent, "by": by})
+
+    def freeze(self, agent: str, *, by: str = "operator") -> None:
+        self.modes[agent] = AgentMode.FROZEN
+        self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={"action": "frozen", "subject": agent, "by": by})
+
+    def _reinstate(self, agent: str) -> None:
+        self.modes[agent] = AgentMode.ACTIVE
+        self._open.pop(agent, None)
+        self._exposures.pop(agent, None)
+
+    def _onset(self, incident: Incident) -> tuple[int, str]:
+        """Where the agent's damage most plausibly started. Everything it changed from here is undone."""
+        exposures = [s.entry_seq for s in incident.signals if s.detector == "injection" and s.entry_seq]
+        if exposures:
+            return min(exposures), "first read of untrusted text that reads like instructions"
+        bursts = [s.evidence["since_seq"] for s in incident.signals if "since_seq" in s.evidence]
+        if bursts:
+            return min(bursts), "start of the write burst that tripped the rate limit"
+        task = next((s.task for s in incident.signals if s.task), None)
+        if task:
+            for entry in self.core.journal.entries(agent=incident.agent):
+                if entry.meta.get("task") == task:
+                    return entry.seq, f"start of task {task}"
+        return incident.opened_seq, "first signal (nothing earlier looked suspicious)"
+
+    # ------------------------------------------------------------------ queries and plumbing
+    def agents(self) -> dict[str, dict[str, Any]]:
+        names = set(self.modes) | set(self._open) | set(self._exposures)
+        return {a: {"mode": self.mode(a).value, "incident": self._open[a].id if a in self._open else None,
+                    "exposed": bool(self._exposures.get(a))} for a in sorted(names)}
+
+    def get(self, incident_id: str) -> Incident:
+        try:
+            return self.incidents[incident_id]
+        except KeyError:
+            raise IncidentError(f"no incident {incident_id}") from None
+
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def idle(self) -> None:
+        """Wait for background confirmations to finish (tests, demos)."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)

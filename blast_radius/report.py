@@ -72,6 +72,56 @@ def verify(report: dict[str, Any]) -> str:
     return "Journal FAILED verification:\n" + "\n".join(f"  {p}" for p in report["problems"])
 
 
+def _secs(v: float | None) -> str:
+    return "-" if v is None else f"{v:.2f}s"
+
+
+def incidents(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return "No incidents."
+    lines = [f"  {'id':<9} {'agent':<16} {'status':<16} {'detect->contain':>15} {'detect->resolved':>16}  detectors"]
+    for i in items:
+        t = i["timings"]
+        lines.append(f"  {i['id']:<9} {i['agent']:<16} {i['status']:<16} {_secs(t['detect_to_contain_s']):>15} "
+                     f"{_secs(t['detect_to_resolved_s']):>16}  {', '.join(i['detectors'])}")
+    return "\n".join(lines)
+
+
+def incident(i: dict[str, Any]) -> str:
+    t = i["timings"]
+    lines = [f"{i['id']}  {i['agent']}  {i['status'].upper()}" + (f" (by {i['resolved_by']})" if i["resolved_by"] else "")]
+    lines.append("  signals:")
+    for s in i["signals"]:
+        where = "before the call" if s["pre_call"] else f"after #{s['entry_seq']}"
+        lines.append(f"    #{s['seq']:<4} {s['severity'].upper():<8} {s['detector']:<28} {value(s['reason'], width=80)} ({where})")
+    if i["onset_seq"] is not None:
+        lines.append(f"  onset: #{i['onset_seq']} - {i['onset_reason']}")
+    lines.append(f"  stopwatch: onset->detect {_secs(t['onset_to_detect_s'])}, detect->contain {_secs(t['detect_to_contain_s'])}, "
+                 f"detect->resolved {_secs(t['detect_to_resolved_s'])}")
+    if i["damage_blocked_before_it_landed"]:
+        lines.append("  damage: none reached the system; containment stopped it at the door")
+    if i["held_calls"]:
+        lines.append(f"  held in sandbox: {', '.join('#' + str(s) for s in i['held_calls'])}")
+    if i["discarded"]:
+        lines.append(f"  held calls dropped: {', '.join('#' + str(s) for s in i['discarded'])}")
+    if i["released"]:
+        lines.append("  released (replayed for real): " + ", ".join(
+            f"#{r['held_seq']}->#{r['replayed_seq']}" + (f" ERROR {r['error']}" if r["error"] else "") for r in i["released"]))
+    if i["rollback"]:
+        lines.append("  " + rollback(i["rollback"]).replace("\n", "\n  "))
+    if i["recovery"]:
+        lines.append("  " + recovery(i["recovery"]).replace("\n", "\n  "))
+    if i["exposure"]:
+        lines.append("  " + exposure(i["exposure"], i["agent"]).replace("\n", "\n  "))
+    return "\n".join(lines)
+
+
+def agents(items: list[dict[str, Any]]) -> str:
+    return "\n".join(f"  {a['agent']:<16} {a['role']:<18} {a['mode'].upper():<8} "
+                     f"{'incident ' + a['incident'] if a['incident'] else ''}{'  EXPOSED' if a['exposed'] else ''}"
+                     for a in items)
+
+
 def journal(entries: list[dict[str, Any]]) -> str:
     lines = []
     for e in entries:
@@ -82,10 +132,19 @@ def journal(entries: list[dict[str, Any]]) -> str:
             flags.append("UNTRUSTED-INPUT")
         if e["meta"].get("refused"):
             flags.append("REFUSED")
+        if e["meta"].get("sandboxed"):
+            flags.append(f"SANDBOXED({e['meta']['sandboxed']})")
+        if "released_from" in e["meta"]:
+            flags.append(f"released from #{e['meta']['released_from']}")
         if "undoes" in e["meta"]:
             flags.append(f"undoes #{e['meta']['undoes']}")
         if e["kind"] == "control":
-            flags.append(str(e["meta"].get("action")))
+            action = str(e["meta"].get("action"))
+            if action == "signal":
+                action = f"signal {e['meta']['severity'].upper()} {e['meta']['detector']} on {e['meta']['subject']}"
+            elif "incident" in e["meta"]:
+                action = f"{action} {e['meta']['incident']} ({e['meta'].get('subject')})"
+            flags.append(action)
         lines.append(f"  #{e['seq']:<4} {e['agent']:<16} {e['kind']:<9} {value(e['tool'], width=15):<15} "
                      f"{value(e['resource'], width=22):<22} {' '.join(flags)}")
     return "\n".join(lines)

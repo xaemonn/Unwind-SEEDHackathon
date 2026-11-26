@@ -53,3 +53,18 @@ class ControlClient:
 
     async def exposure(self, agent: str, from_seq: int | None = None) -> list[dict[str, Any]]:
         return await self._request("POST", "/control/exposure", json={"agent": agent, "from_seq": from_seq})
+
+    async def agents(self) -> list[dict[str, Any]]:
+        return await self._request("GET", "/control/agents")
+
+    async def agent_action(self, agent: str, action: str) -> dict[str, Any]:
+        return await self._request("POST", f"/control/agents/{agent}/{action}")
+
+    async def incidents(self) -> list[dict[str, Any]]:
+        return await self._request("GET", "/control/incidents")
+
+    async def incident(self, incident_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"/control/incidents/{incident_id}")
+
+    async def incident_action(self, incident_id: str, action: str) -> dict[str, Any]:
+        return await self._request("POST", f"/control/incidents/{incident_id}/{action}")

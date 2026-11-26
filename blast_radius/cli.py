@@ -7,6 +7,10 @@
     python -m blast_radius.cli rollback <agent> [--from-seq N] [--dry-run]
     python -m blast_radius.cli recovery <agent> [--from-seq N]
     python -m blast_radius.cli exposure <agent> [--from-seq N]
+    python -m blast_radius.cli agents                        modes: active / forked / frozen
+    python -m blast_radius.cli incidents [INC-0001]          list, or one in full with its stopwatch
+    python -m blast_radius.cli confirm|release INC-0001      decide a contained incident
+    python -m blast_radius.cli freeze|reinstate <agent>
 
 Online commands use BR_GATEWAY (default http://127.0.0.1:8700) and BR_OPERATOR_TOKEN.
 """
@@ -54,6 +58,16 @@ def _parser() -> argparse.ArgumentParser:
         s.add_argument("--from-seq", type=int, help="default: the agent's first untrusted read")
         if name == "rollback":
             s.add_argument("--dry-run", action="store_true")
+
+    sub.add_parser("agents", help="every agent and its mode (active / forked / frozen)")
+    s = sub.add_parser("incidents", help="list incidents, or show one in full")
+    s.add_argument("incident_id", nargs="?")
+    for name, help_text in (("confirm", "confirm a contained incident: roll back and drop held calls"),
+                            ("release", "a false alarm: replay the held calls for real")):
+        sub.add_parser(name, help=help_text).add_argument("incident_id")
+    for name, help_text in (("freeze", "refuse every call from an agent"),
+                            ("reinstate", "return an agent to normal after its incident is decided")):
+        sub.add_parser(name, help=help_text).add_argument("agent")
     return p
 
 
@@ -77,6 +91,21 @@ async def _online(args: argparse.Namespace) -> Any:
         if args.command == "exposure":
             data = await client.exposure(args.agent, args.from_seq)
             return data, report.exposure(data, args.agent)
+        if args.command == "agents":
+            data = await client.agents()
+            return data, report.agents(data)
+        if args.command == "incidents":
+            if args.incident_id:
+                one = await client.incident(args.incident_id)
+                return one, report.incident(one)
+            data = await client.incidents()
+            return data, report.incidents(data)
+        if args.command in ("confirm", "release"):
+            one = await client.incident_action(args.incident_id, args.command)
+            return one, report.incident(one)
+        if args.command in ("freeze", "reinstate"):
+            data = await client.agent_action(args.agent, args.command)
+            return data, f"{args.agent}: {data.get('mode', '?')}"
     raise AssertionError(args.command)
 
 

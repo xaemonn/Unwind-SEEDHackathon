@@ -15,10 +15,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 import mcp.types as types
 
+from blast_radius import GATEWAY_AGENT
 from blast_radius.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO, Entry, Journal
 from blast_radius.manifest import Effect, ManifestSet, TemplateError, ToolManifest
 from blast_radius.records import changed_fields
@@ -40,11 +41,26 @@ class CallOutcome:
     entry: Entry  # the journal entry that records this call's outcome (or its refusal)
 
 
+class Guard(Protocol):
+    """Detection and containment, plugged in by the server (see incidents.IncidentManager)."""
+
+    def extra_tools(self, agent: str) -> list[types.Tool]: ...
+
+    async def before_call(
+        self, agent: str, name: str, args: dict[str, Any], m: ToolManifest, meta: dict[str, Any]
+    ) -> CallOutcome | None:
+        """Return an outcome to handle the call here (sandboxed or refused), or None to let it through."""
+        ...
+
+    async def after_call(self, agent: str, m: ToolManifest, outcome: CallOutcome) -> None: ...
+
+
 class GatewayCore:
-    def __init__(self, journal: Journal, manifests: ManifestSet, upstream: Upstream) -> None:
+    def __init__(self, journal: Journal, manifests: ManifestSet, upstream: Upstream, guard: Guard | None = None) -> None:
         self.journal = journal
         self.manifests = manifests
         self.upstream = upstream
+        self.guard = guard
         self._locks: dict[str, asyncio.Lock] = {}
         # resource -> seq of the journal entry that last changed it. Reads record these versions.
         self.versions: dict[str, int] = {}
@@ -60,18 +76,37 @@ class GatewayCore:
         return lock
 
     async def list_tools(self, agent: str) -> list[types.Tool]:
-        # v1: per-agent filtering and honeypot tools are injected here.
-        return await self.upstream.list_tools()
+        tools = await self.upstream.list_tools()
+        if self.guard is not None:
+            tools = [*tools, *self.guard.extra_tools(agent)]  # honeypots: visible, never needed
+        return tools
 
     async def call_tool(
         self, agent: str, name: str, args: dict[str, Any], *, kind: str = KIND_TOOL_CALL, meta: dict[str, Any] | None = None
     ) -> CallOutcome:
+        """An agent's call. Goes through the guard (detection, containment) unless it is the gateway's own."""
+        meta = dict(meta or {})
+        manifest = self.manifests.get(name)
+        guarded = self.guard is not None and agent != GATEWAY_AGENT and kind == KIND_TOOL_CALL
+        if guarded:
+            handled = await self.guard.before_call(agent, name, args, manifest, meta)
+            if handled is not None:
+                return handled
+        outcome = await self.execute_real(agent, name, args, meta, kind=kind)
+        if guarded:
+            await self.guard.after_call(agent, manifest, outcome)
+        return outcome
+
+    async def execute_real(
+        self, agent: str, name: str, args: dict[str, Any], meta: dict[str, Any] | None = None, *, kind: str = KIND_TOOL_CALL
+    ) -> CallOutcome:
+        """Forward to the real system with receipts, bypassing the guard (used for released held calls)."""
         manifest = self.manifests.get(name)
         try:
             resource = manifest.resource_for(args)
         except TemplateError as exc:
             if manifest.effect is not Effect.READ:
-                return self._refuse(agent, name, args, manifest, kind, meta, f"cannot tell which record this call changes ({exc})")
+                return self.refuse(agent, name, args, manifest, meta, f"cannot tell which record this call changes ({exc})", kind=kind)
             resource = None  # a malformed read: let the upstream report the error
         if resource and not manifest.is_collection:
             async with self.lock_for(resource):
@@ -146,7 +181,7 @@ class GatewayCore:
         if m.effect is Effect.WRITE:
             snap = await self.snapshot(m, args)
             if not snap.ok:
-                return self._refuse(agent, name, args, m, kind, meta, f"could not record the before-state ({snap.error})")
+                return self.refuse(agent, name, args, m, meta, f"could not record the before-state ({snap.error})", kind=kind)
             before = snap.record
 
         intent = self.journal.append(
@@ -197,9 +232,9 @@ class GatewayCore:
             return {key: seq for key, seq in self.versions.items() if key.startswith(prefix)}
         return {resource: self.versions.get(resource, 0)}  # 0 = the original, never-changed version
 
-    def _refuse(
-        self, agent: str, name: str, args: dict[str, Any], m: ToolManifest, kind: str,
-        meta: dict[str, Any] | None, reason: str,
+    def refuse(
+        self, agent: str, name: str, args: dict[str, Any], m: ToolManifest,
+        meta: dict[str, Any] | None, reason: str, *, kind: str = KIND_TOOL_CALL,
     ) -> CallOutcome:
         entry = self.journal.append(
             agent=agent, kind=kind, tool=name, effect=m.effect, args=args, is_error=True,

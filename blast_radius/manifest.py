@@ -125,6 +125,25 @@ class Items:
         return [str(render(self.resource, {"item": item})) for item in items]
 
 
+SANDBOX_KINDS: dict[str, tuple[str, ...]] = {
+    # kind -> required keys
+    "merge": ("changes",),
+    "add": ("field", "amount"),
+    "put": ("record",),
+    "delete": (),
+    "fake": ("result",),
+}
+RECORD_SANDBOX_KINDS = {"merge", "add", "put", "delete"}  # these keep an overlay copy of the record
+
+
+@dataclass(frozen=True)
+class SandboxSpec:
+    """How a call is emulated while its agent is contained. ``spec`` holds the kind's templates."""
+
+    kind: str
+    spec: dict[str, Any]
+
+
 @dataclass(frozen=True)
 class ToolManifest:
     name: str
@@ -134,6 +153,9 @@ class ToolManifest:
     undo: UndoSpec | None = None
     untrusted: bool = False
     items: Items | None = None
+    returns_record: bool = False
+    creates: str | None = None
+    sandbox: SandboxSpec | None = None
     ignore_fields: frozenset[str] = field(default_factory=frozenset)
 
     @property
@@ -191,6 +213,19 @@ def _parse_tool(name: str, raw: dict[str, Any]) -> ToolManifest:
         if not isinstance(i, dict) or not isinstance(i.get("path"), str) or not isinstance(i.get("resource"), str):
             raise ManifestError(f"{where}.items needs 'path' and 'resource'")
         items = Items(i["path"], i["resource"])
+    sandbox = None
+    if "sandbox" in raw:
+        s = raw["sandbox"]
+        kind = s.get("kind") if isinstance(s, dict) else None
+        if kind not in SANDBOX_KINDS:
+            raise ManifestError(f"{where}.sandbox.kind must be one of {sorted(SANDBOX_KINDS)}")
+        missing = [key for key in SANDBOX_KINDS[kind] if key not in s]
+        if missing:
+            raise ManifestError(f"{where}.sandbox ({kind}) needs {missing}")
+        sandbox = SandboxSpec(kind, {k: v for k, v in s.items() if k != "kind"})
+    returns = raw.get("returns")
+    if returns not in (None, "record"):
+        raise ManifestError(f"{where}.returns must be \"record\" if set")
     manifest = ToolManifest(
         name=name,
         effect=effect,
@@ -199,6 +234,9 @@ def _parse_tool(name: str, raw: dict[str, Any]) -> ToolManifest:
         undo=undo,
         untrusted=bool(raw.get("untrusted", False)),
         items=items,
+        returns_record=returns == "record",
+        creates=raw.get("creates"),
+        sandbox=sandbox,
         ignore_fields=frozenset(raw.get("ignore_fields", [])),
     )
     _validate(manifest, where)
@@ -221,6 +259,10 @@ def _validate(m: ToolManifest, where: str) -> None:
         raise ManifestError(f"{where}: undo kind 'none' needs a 'reason' for the incident report")
     if m.items and not (m.effect is Effect.READ and m.is_collection):
         raise ManifestError(f"{where}: 'items' only applies to collection reads (resource ending in '*')")
+    if m.sandbox and m.effect is Effect.READ:
+        raise ManifestError(f"{where}: reads are served from the sandbox overlay automatically; no 'sandbox' needed")
+    if m.sandbox and m.sandbox.kind in RECORD_SANDBOX_KINDS and (m.effect is not Effect.WRITE or m.snapshot is None):
+        raise ManifestError(f"{where}: sandbox kind '{m.sandbox.kind}' needs a write with a snapshot")
 
 
 class ManifestSet:

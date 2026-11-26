@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -11,8 +12,11 @@ from typing import Any
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from blast_radius.core import GatewayCore
+from blast_radius.incidents import IncidentManager
 from blast_radius.journal import Journal, JournalSigner
 from blast_radius.manifest import ManifestSet
+from blast_radius.monitor import Monitor
+from blast_radius.policy import Policy
 from blast_radius.rollback import RollbackEngine
 from blast_radius.upstream import McpUpstream
 from scenarios.story import StepResult
@@ -21,6 +25,7 @@ from store.server import build_server
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = ROOT / "config" / "manifests.toml"
+POLICY = ROOT / "config" / "policy.toml"
 
 
 @dataclass
@@ -30,16 +35,23 @@ class Stack:
     journal: Journal
     upstream: McpUpstream
     signer: JournalSigner
+    store_db: Path
+    incidents: IncidentManager | None = None
 
-    async def call(self, agent: str, tool: str, args: dict[str, Any]) -> StepResult:
-        """Call a tool as ``agent`` through the gateway (journaled)."""
-        result = (await self.core.call_tool(agent, tool, args)).result
+    async def call(self, agent: str, tool: str, args: dict[str, Any], *, task: str | None = None) -> StepResult:
+        """Call a tool as ``agent`` through the gateway (journaled, and guarded when the stack is)."""
+        result = (await self.core.call_tool(agent, tool, args, meta={"task": task} if task else None)).result
         return StepResult(ok=not result.is_error, data=result.data, error=result.text if result.is_error else None)
 
     async def peek(self, tool: str, args: dict[str, Any]) -> Any:
         """Read the store directly, bypassing the gateway: the judge's view of the data."""
         result = await self.upstream.call_tool(tool, args)
         return None if result.is_error else result.data
+
+    def sql(self, query: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        """Run SQL straight against the store's database (inspection, or out-of-band tampering)."""
+        with sqlite3.connect(self.store_db) as conn:
+            return conn.execute(query, params).fetchall()
 
     async def state(self) -> dict[str, Any]:
         products = {p["sku"]: p for p in (await self.peek("list_products", {}))["products"]}
@@ -55,7 +67,9 @@ class Stack:
 
 
 @asynccontextmanager
-async def gateway_stack(tmp_path: Path, manifests: ManifestSet | None = None) -> AsyncIterator[Stack]:
+async def gateway_stack(
+    tmp_path: Path, manifests: ManifestSet | None = None, *, guarded: bool = False, policy: Policy | None = None
+) -> AsyncIterator[Stack]:
     db = tmp_path / "store.db"
     init_db(db, reset=True)
     store = build_server(db)
@@ -65,6 +79,14 @@ async def gateway_stack(tmp_path: Path, manifests: ManifestSet | None = None) ->
         journal = Journal(tmp_path / "journal.db", signer)
         try:
             core = GatewayCore(journal, manifests or ManifestSet.from_toml(MANIFESTS), upstream)
-            yield Stack(core, RollbackEngine(core), journal, upstream, signer)
+            engine = RollbackEngine(core)
+            stack = Stack(core, engine, journal, upstream, signer, db)
+            if guarded or policy is not None:
+                policy = policy or Policy.from_toml(POLICY)
+                stack.incidents = IncidentManager(core, engine, Monitor(policy, upstream), policy)
+                core.guard = stack.incidents
+            yield stack
+            if stack.incidents is not None:
+                await stack.incidents.idle()
         finally:
             journal.close()

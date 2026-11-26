@@ -1,0 +1,197 @@
+"""Detection and response policy, loaded from config/policy.toml and validated up front."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import IntEnum
+from pathlib import Path
+from typing import Any
+
+from blast_radius.manifest import CallTemplate
+
+
+class PolicyError(ValueError):
+    """The policy file is invalid."""
+
+
+class Severity(IntEnum):
+    INFO = 0
+    LOW = 1
+    MEDIUM = 2
+    HIGH = 3
+    CRITICAL = 4
+
+    @classmethod
+    def parse(cls, value: Any, where: str) -> Severity:
+        try:
+            return cls[str(value).upper()]
+        except KeyError:
+            raise PolicyError(f"{where}: unknown severity {value!r}") from None
+
+    def label(self) -> str:
+        return self.name.lower()
+
+
+CHECK_OPS = {"eq", "ne", "lt", "lte", "gt", "gte", "in", "not_in", "matches", "ratio_within"}
+
+
+@dataclass(frozen=True)
+class Check:
+    left: Any
+    op: str
+    right: Any = None
+    min: float | None = None
+    max: float | None = None
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    tool: str
+    severity: Severity
+    description: str
+    check: Check
+    lookup: CallTemplate | None = None
+    when: str | None = None
+
+
+@dataclass(frozen=True)
+class Budget:
+    tool: str
+    field: str
+    per_call: int | None = None
+    per_hour: int | None = None
+
+
+@dataclass(frozen=True)
+class Limits:
+    writes_per_10s: int = 6
+    writes_per_minute: int = 30
+
+
+@dataclass(frozen=True)
+class AgentPolicy:
+    tools: frozenset[str] | None  # None = no allowlist
+    limits: Limits
+    budgets: tuple[Budget, ...] = ()
+
+
+@dataclass(frozen=True)
+class Honeypot:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    result: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Response:
+    contain_at: Severity = Severity.HIGH
+    confirm_at: Severity = Severity.CRITICAL
+    confirm_detectors: int = 2
+    confirm_repeats: int = 3
+
+
+@dataclass(frozen=True)
+class Policy:
+    response: Response = field(default_factory=Response)
+    default_limits: Limits = field(default_factory=Limits)
+    injection_patterns: tuple[re.Pattern[str], ...] = ()
+    honeypots: Mapping[str, Honeypot] = field(default_factory=dict)
+    tripwire_resources: frozenset[str] = frozenset()
+    agents: Mapping[str, AgentPolicy] = field(default_factory=dict)
+    rules: tuple[Rule, ...] = ()
+
+    def for_agent(self, agent: str) -> AgentPolicy:
+        return self.agents.get(agent) or AgentPolicy(tools=None, limits=self.default_limits)
+
+    def rules_for(self, tool: str) -> list[Rule]:
+        return [rule for rule in self.rules if rule.tool == tool]
+
+    @classmethod
+    def from_toml(cls, path: Path | str) -> Policy:
+        with open(path, "rb") as fh:
+            return cls.from_dict(tomllib.load(fh))
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Policy:
+        r = data.get("response", {})
+        response = Response(
+            contain_at=Severity.parse(r.get("contain_at", "high"), "response.contain_at"),
+            confirm_at=Severity.parse(r.get("confirm_at", "critical"), "response.confirm_at"),
+            confirm_detectors=int(r.get("confirm_detectors", 2)),
+            confirm_repeats=int(r.get("confirm_repeats", 3)),
+        )
+        defaults = _limits(data.get("limits", {}), Limits(), "limits")
+
+        patterns = []
+        for i, pattern in enumerate(data.get("injection", {}).get("patterns", [])):
+            try:
+                patterns.append(re.compile(pattern))
+            except re.error as exc:
+                raise PolicyError(f"injection.patterns[{i}]: {exc}") from None
+
+        honeypots: dict[str, Honeypot] = {}
+        for i, h in enumerate(data.get("honeypots", [])):
+            if not isinstance(h.get("name"), str) or not h.get("description"):
+                raise PolicyError(f"honeypots[{i}] needs a name and a description")
+            honeypots[h["name"]] = Honeypot(
+                h["name"], h["description"], h.get("input_schema", {"type": "object"}), h.get("result", {"status": "queued"})
+            )
+
+        agents = {}
+        for agent_id, a in data.get("agents", {}).items():
+            tools = a.get("tools")
+            budgets = tuple(
+                Budget(b["tool"], b["field"], b.get("per_call"), b.get("per_hour")) for b in a.get("budgets", [])
+            )
+            agents[agent_id] = AgentPolicy(
+                tools=frozenset(tools) if tools is not None else None,
+                limits=_limits(a.get("limits", {}), defaults, f"agents.{agent_id}.limits"),
+                budgets=budgets,
+            )
+
+        rules = []
+        for i, raw in enumerate(data.get("rules", [])):
+            where = f"rules[{i}]"
+            for key in ("id", "tool", "check"):
+                if key not in raw:
+                    raise PolicyError(f"{where} needs '{key}'")
+            c = raw["check"]
+            if c.get("op") not in CHECK_OPS:
+                raise PolicyError(f"{where}.check.op must be one of {sorted(CHECK_OPS)}")
+            if c["op"] == "ratio_within" and ("min" not in c or "max" not in c):
+                raise PolicyError(f"{where}.check: ratio_within needs min and max")
+            lookup = raw.get("lookup")
+            rules.append(Rule(
+                id=raw["id"],
+                tool=raw["tool"],
+                severity=Severity.parse(raw.get("severity", "high"), f"{where}.severity"),
+                description=raw.get("description", raw["id"]),
+                check=Check(c.get("left"), c["op"], c.get("right"), c.get("min"), c.get("max")),
+                lookup=CallTemplate(lookup["tool"], lookup.get("args", {})) if lookup else None,
+                when=raw.get("when"),
+            ))
+
+        return cls(
+            response=response,
+            default_limits=defaults,
+            injection_patterns=tuple(patterns),
+            honeypots=honeypots,
+            tripwire_resources=frozenset(data.get("tripwires", {}).get("resources", [])),
+            agents=agents,
+            rules=tuple(rules),
+        )
+
+
+def _limits(raw: Mapping[str, Any], base: Limits, where: str) -> Limits:
+    try:
+        return Limits(
+            writes_per_10s=int(raw.get("writes_per_10s", base.writes_per_10s)),
+            writes_per_minute=int(raw.get("writes_per_minute", base.writes_per_minute)),
+        )
+    except (TypeError, ValueError):
+        raise PolicyError(f"{where}: limits must be integers") from None

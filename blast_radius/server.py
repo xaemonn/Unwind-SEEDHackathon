@@ -31,8 +31,11 @@ from starlette.types import Receive, Scope, Send
 from blast_radius.config import Settings
 from blast_radius.core import GatewayCore
 from blast_radius.identity import AgentRegistry
+from blast_radius.incidents import IncidentError, IncidentManager
 from blast_radius.journal import Journal, JournalSigner, public_path, verify_journal
 from blast_radius.manifest import ManifestSet
+from blast_radius.monitor import Monitor
+from blast_radius.policy import Policy
 from blast_radius.rollback import RollbackEngine
 from blast_radius.upstream import McpUpstream, connect_http
 
@@ -57,13 +60,14 @@ class _AgentMcpEndpoint:
 
 
 @asynccontextmanager
-async def _connect_upstream_with_retry(url: str) -> AsyncIterator[McpUpstream]:
+async def _connect_upstream_with_retry(url: str, token: str | None) -> AsyncIterator[McpUpstream]:
     """The store may still be starting; retry briefly rather than failing the whole gateway."""
+    headers = {"Authorization": f"Bearer {token}"} if token else None
     last_error: Exception | None = None
     for _ in range(UPSTREAM_CONNECT_ATTEMPTS):
         stack = AsyncExitStack()
         try:
-            upstream = await stack.enter_async_context(connect_http(url))
+            upstream = await stack.enter_async_context(connect_http(url, headers=headers))
         except Exception as exc:  # connection refused, DNS, handshake...
             await stack.aclose()
             last_error = exc
@@ -78,6 +82,7 @@ async def _connect_upstream_with_retry(url: str) -> AsyncIterator[McpUpstream]:
 def create_app(settings: Settings) -> Starlette:
     registry = AgentRegistry.from_toml(settings.agents_path)
     manifests = ManifestSet.from_toml(settings.manifests_path)
+    policy = Policy.from_toml(settings.policy_path)
     journal = Journal(settings.journal_path, JournalSigner.load_or_create(settings.signing_key_path))
     services: dict[str, Any] = {}  # filled in by the lifespan once the upstream is connected
 
@@ -86,6 +91,9 @@ def create_app(settings: Settings) -> Starlette:
 
     def engine() -> RollbackEngine:
         return services["engine"]
+
+    def incidents() -> IncidentManager:
+        return services["incidents"]
 
     # ------------------------------------------------------------------ MCP endpoint for agents
     mcp_server: Server = Server("blast-radius-gateway")
@@ -104,7 +112,10 @@ def create_app(settings: Settings) -> Starlette:
 
     @mcp_server.call_tool(validate_input=False)  # the upstream validates its own inputs
     async def call_tool(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
-        outcome = await core().call_tool(calling_agent(), name, arguments or {})
+        # Optional: agents that tag their work with a task id get task-level rollback boundaries.
+        headers = getattr(mcp_server.request_context.request, "headers", None)
+        task = headers.get("x-task-id") if headers else None
+        outcome = await core().call_tool(calling_agent(), name, arguments or {}, meta={"task": task} if task else None)
         return outcome.result.raw
 
     session_manager = StreamableHTTPSessionManager(app=mcp_server, stateless=True, json_response=True)
@@ -189,12 +200,68 @@ def create_app(settings: Settings) -> Starlette:
         agent, from_seq = await target_params(request)
         return JSONResponse([vars(x) for x in engine().exposure(agent, from_seq)])
 
+    @operator_only
+    async def list_agents(_: Request) -> Response:
+        states = incidents().agents()
+        return JSONResponse([{"agent": a.id, "role": a.role, **states.get(a.id, {"mode": "active", "incident": None, "exposed": False})}
+                             for a in registry.all()])
+
+    @operator_only
+    async def list_incidents(_: Request) -> Response:
+        return JSONResponse([i.to_dict() for i in incidents().incidents.values()])
+
+    @operator_only
+    async def get_incident(request: Request) -> Response:
+        return _incident_json(lambda: incidents().get(request.path_params["incident_id"]))
+
+    @operator_only
+    async def incident_action(request: Request) -> Response:
+        incident_id, action = request.path_params["incident_id"], request.path_params["action"]
+        try:
+            if action == "confirm":
+                incident = await incidents().confirm(incident_id)
+            elif action == "release":
+                incident = await incidents().release(incident_id)
+            else:
+                raise _BadRequest(f"unknown action {action!r}; use confirm or release")
+        except IncidentError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return JSONResponse(incident.to_dict())
+
+    @operator_only
+    async def agent_action(request: Request) -> Response:
+        agent, action = request.path_params["agent"], request.path_params["action"]
+        if registry.get(agent) is None:
+            raise _BadRequest(f"unknown agent {agent!r}")
+        try:
+            if action == "freeze":
+                incidents().freeze(agent)
+            elif action == "reinstate":
+                incidents().reinstate(agent)
+            else:
+                raise _BadRequest(f"unknown action {action!r}; use freeze or reinstate")
+        except IncidentError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return JSONResponse(incidents().agents().get(agent, {"mode": "active"}))
+
+    def _incident_json(get: Callable[[], Any]) -> Response:
+        try:
+            return JSONResponse(get().to_dict())
+        except IncidentError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         try:
-            async with _connect_upstream_with_retry(settings.upstream_url) as upstream:
-                services["core"] = GatewayCore(journal, manifests, upstream)
-                services["engine"] = RollbackEngine(services["core"])
+            async with _connect_upstream_with_retry(settings.upstream_url, settings.upstream_token) as upstream:
+                core_ = GatewayCore(journal, manifests, upstream)
+                engine_ = RollbackEngine(core_)
+                manager = IncidentManager(core_, engine_, Monitor(policy, upstream), policy)
+                if settings.guard:
+                    core_.guard = manager
+                else:
+                    log.warning("guard is OFF: no detection or containment, receipts and manual rollback only")
+                services.update(core=core_, engine=engine_, incidents=manager)
                 async with session_manager.run():
                     log.warning("gateway ready on http://%s:%s/mcp -> %s", settings.host, settings.port, settings.upstream_url)
                     yield
@@ -212,6 +279,11 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/rollback", rollback, methods=["POST"]),
             Route("/control/recovery", recovery, methods=["POST"]),
             Route("/control/exposure", exposure, methods=["POST"]),
+            Route("/control/agents", list_agents),
+            Route("/control/agents/{agent}/{action}", agent_action, methods=["POST"]),
+            Route("/control/incidents", list_incidents),
+            Route("/control/incidents/{incident_id}", get_incident),
+            Route("/control/incidents/{incident_id}/{action}", incident_action, methods=["POST"]),
         ],
         lifespan=lifespan,
     )
@@ -227,9 +299,11 @@ def main() -> None:
     parser.add_argument("--port", type=int)
     parser.add_argument("--upstream-url")
     parser.add_argument("--var-dir", type=Path)
+    parser.add_argument("--no-guard", action="store_true", help="receipts and manual rollback only (v0 behaviour)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    settings = Settings.load(host=args.host, port=args.port, upstream_url=args.upstream_url, var_dir=args.var_dir)
+    settings = Settings.load(host=args.host, port=args.port, upstream_url=args.upstream_url, var_dir=args.var_dir,
+                             guard=False if args.no_guard else None)
     if not settings.operator_token:
         log.warning("BR_OPERATOR_TOKEN is not set: the control API (rollback, journal) is disabled")
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning")

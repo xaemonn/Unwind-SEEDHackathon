@@ -30,6 +30,12 @@ class ToolResult:
     def error(cls, message: str) -> ToolResult:
         return cls(types.CallToolResult(content=[types.TextContent(type="text", text=message)], isError=True))
 
+    @classmethod
+    def of(cls, data: dict[str, Any]) -> ToolResult:
+        """A successful result shaped like the ones MCP servers return for dict-valued tools."""
+        text = json.dumps(data, indent=2, ensure_ascii=False)
+        return cls(types.CallToolResult(content=[types.TextContent(type="text", text=text)], structuredContent=data, isError=False))
+
     @property
     def is_error(self) -> bool:
         return bool(self.raw.isError)

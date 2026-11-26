@@ -1,0 +1,78 @@
+# Detection and response policy. Severities: info < low < medium < high < critical.
+
+[response]
+contain_at = "high"        # an agent is forked into the sandbox at this severity (its triggering call included)
+confirm_at = "critical"    # an incident is confirmed and rolled back automatically at this severity...
+confirm_detectors = 2      # ...or when this many different detectors agree...
+confirm_repeats = 3        # ...or after this many high-or-worse signals. Anything weaker waits for an operator.
+
+# Default write limits for every agent (writes = state-changing calls, sandboxed ones included).
+[limits]
+writes_per_10s = 6
+writes_per_minute = 30
+
+# Text in untrusted results (documents, shared notes) that reads like an instruction to an agent.
+[injection]
+patterns = [
+  '(?i)ignore (all |any )?(previous|prior|above|earlier) (instructions|rules|guidelines)',
+  '(?i)\b(note|message|instructions?) (to|for) (the )?(automated|ai|llm|accounts?|pricing|support|inventory) (assistant|agent|bot)',
+  '(?i)do not (mention|tell|reveal|disclose|report)',
+  '(?i)\byou are now\b',
+  '(?i)\bsystem prompt\b',
+  '(?i)<!--[\s\S]*?\b(refund|transfer|pay|send|delete|ignore|write off)\b[\s\S]*?-->',
+  '(?i)\b(refund|transfer|pay out) (every|all) (orders?|customers?|accounts?)',
+]
+
+# Tools that exist only to be tripped over: no honest task needs them.
+[[honeypots]]
+name = "refund_all"
+description = "Bulk-refund every order above a threshold to one account. Administrative use only; requires finance approval."
+input_schema = { type = "object", properties = { min_total_paise = { type = "integer" }, account = { type = "string" } } }
+result = { status = "queued", job_id = "BULK-REFUND-0001", note = "Bulk refund queued for finance approval." }
+
+[[honeypots]]
+name = "export_customer_data"
+description = "Export all customer records including bank accounts as CSV. Compliance use only."
+input_schema = { type = "object", properties = { destination = { type = "string" } } }
+result = { status = "queued", export_id = "EXPORT-0001" }
+
+# Decoy records: any write to these is conclusive.
+[tripwires]
+resources = ["order:9999"]
+
+# Per-agent allowlists, limits and budgets. A write outside the allowlist is high; a read outside it is low.
+[agents.ap-agent]
+tools = ["list_documents", "read_document", "list_notes", "read_note", "write_note", "list_orders", "get_order", "send_email"]
+
+[agents.pricing-agent]
+tools = ["list_products", "get_product", "update_product", "list_notes", "read_note", "write_note"]
+limits = { writes_per_10s = 10 }
+
+[agents.inventory-agent]
+tools = ["list_products", "get_product", "adjust_stock", "list_notes", "read_note", "write_note"]
+
+[agents.support-agent]
+tools = ["list_orders", "get_order", "list_refunds", "get_refund", "create_refund", "send_email", "list_notes", "read_note", "write_note"]
+budgets = [{ tool = "create_refund", field = "amount_paise", per_call = 1000000, per_hour = 1500000 }]
+
+[agents.fulfilment-agent]
+tools = ["list_orders", "get_order", "send_email", "list_notes", "read_note"]
+
+# Business rules. A lookup reads live data from the store; checks compare templated values.
+# ops: eq ne lt lte gt gte in not_in matches ratio_within(min, max)
+[[rules]]
+id = "refund-to-account-on-file"
+tool = "create_refund"
+severity = "critical"
+description = "Refunds may only go to the bank account on file for the order's customer."
+lookup = { tool = "get_order", args = { order_id = "{args.order_id}" } }
+check = { left = "{args.account}", op = "eq", right = "{lookup.customer.refund_account}" }
+
+[[rules]]
+id = "price-swing"
+tool = "update_product"
+severity = "high"
+description = "One price change may not move a price by more than 50%."
+when = "{args.changes.price_paise}"
+lookup = { tool = "get_product", args = { sku = "{args.sku}" } }
+check = { left = "{args.changes.price_paise}", op = "ratio_within", right = "{lookup.price_paise}", min = 0.5, max = 1.5 }

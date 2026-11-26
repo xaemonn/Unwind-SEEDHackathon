@@ -161,7 +161,7 @@ async def run_demo(var_dir: Path, *, tamper: bool = False, out: Out = print) -> 
     with _process([py, "-m", "store.server", "--port", str(store_port), "--db", str(var_dir / "store.db"), "--reset"],
                   env, var_dir / "store.log"), \
          _process([py, "-m", "blast_radius.server", "--port", str(gateway_port), "--upstream-url", store_url,
-                   "--var-dir", str(var_dir)], env, var_dir / "gateway.log") as gateway:
+                   "--var-dir", str(var_dir), "--no-guard"], env, var_dir / "gateway.log") as gateway:
         async with ControlClient(gateway_base, token) as control:
             await _wait_ready(control, gateway, var_dir / "gateway.log")
 

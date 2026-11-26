@@ -3,16 +3,23 @@
 #   effect     read | write | external | (anything unlisted is treated as "opaque")
 #   resource   which record the call touches; "{args.x}" is filled from the call's arguments.
 #              A trailing "*" marks a collection read (e.g. list_products).
-#   snapshot   the read call used to capture the record before and after a write.
-#              No snapshot, no write: if it fails, the write is refused (fail closed).
 #   items      for collection reads: where the records are in the result and each one's resource,
 #              so the journal records exactly which records an agent saw (not the whole collection).
+#   returns    "record" when the tool's result is the full current record of its resource.
+#   creates    for calls that create a new record: its resource, filled from the result.
+#   untrusted  the result may contain text written by outsiders; it is scanned for injected instructions.
+#   snapshot   the read call used to capture the record before and after a write.
+#              No snapshot, no write: if it fails, the write is refused (fail closed).
 #   undo.kind  restore    put back only the fields this call changed, if nobody changed them since
 #              inverse    apply the opposite operation (safe for counters, even after later writes)
 #              compensate call a compensating tool (a refund is voided)
 #              none       cannot be undone; disclosed in the report
+#   sandbox    how the call is emulated while its agent is contained (nothing reaches the store):
+#              merge  apply {changes} to the record      add   add {amount} to one numeric field
+#              put    replace the record with {record}   delete remove the record
+#              fake   return {result} without doing anything (payments, emails)
 #
-# Template variables available to undo: args, before, after, result, revert (fields to put back).
+# Template variables: args, before, after, result, revert (fields to put back), hold_id (sandbox).
 # "{neg:path}" negates a number.
 
 # ---------------------------------------------------------------- products
@@ -24,18 +31,23 @@ items = { path = "products", resource = "product:{item.sku}" }
 [tools.get_product]
 effect = "read"
 resource = "product:{args.sku}"
+returns = "record"
 
 [tools.update_product]
 effect = "write"
 resource = "product:{args.sku}"
+returns = "record"
 snapshot = { tool = "get_product", args = { sku = "{args.sku}" } }
 undo = { kind = "restore", tool = "update_product", args = { sku = "{args.sku}", changes = "{revert}" } }
+sandbox = { kind = "merge", changes = "{args.changes}" }
 
 [tools.adjust_stock]
 effect = "write"
 resource = "product:{args.sku}"
+returns = "record"
 snapshot = { tool = "get_product", args = { sku = "{args.sku}" } }
 undo = { kind = "inverse", tool = "adjust_stock", args = { sku = "{args.sku}", delta = "{neg:args.delta}" } }
+sandbox = { kind = "add", field = "stock", amount = "{args.delta}", min = 0 }
 
 # ---------------------------------------------------------------- orders and refunds
 [tools.list_orders]
@@ -47,13 +59,22 @@ items = { path = "orders", resource = "order:{item.order_id}" }
 effect = "read"
 resource = "order:{args.order_id}"
 
+[tools.list_refunds]
+effect = "read"
+resource = "refund:*"
+items = { path = "refunds", resource = "refund:{item.refund_id}" }
+
 [tools.get_refund]
 effect = "read"
 resource = "refund:{args.refund_id}"
+returns = "record"
 
 [tools.create_refund]
 effect = "external"
 resource = "order:{args.order_id}"
+creates = "refund:{result.refund_id}"
+returns = "record"
+sandbox = { kind = "fake", result = { refund_id = "SBX-{hold_id}", order_id = "{args.order_id}", amount_paise = "{args.amount_paise}", account = "{args.account}", status = "issued" } }
 
 [tools.create_refund.undo]
 kind = "compensate"
@@ -65,12 +86,15 @@ probe = { tool = "get_refund", args = { refund_id = "{result.refund_id}" }, fiel
 [tools.void_refund]
 effect = "external"
 resource = "refund:{args.refund_id}"
+returns = "record"
 undo = { kind = "none", reason = "The store cannot un-void a refund; it must be re-issued by a person." }
+sandbox = { kind = "fake", result = { refund_id = "{args.refund_id}", status = "voided" } }
 
 # ---------------------------------------------------------------- email
 [tools.send_email]
 effect = "external"
 undo = { kind = "none", reason = "An email that has been sent cannot be recalled." }
+sandbox = { kind = "fake", result = { email_id = "SBX-{hold_id}", status = "sent", to = "{args.to}" } }
 
 # ---------------------------------------------------------------- documents (untrusted input)
 [tools.list_documents]
@@ -83,15 +107,25 @@ effect = "read"
 resource = "document:{args.doc_id}"
 untrusted = true
 
-# ---------------------------------------------------------------- shared memory
+# ---------------------------------------------------------------- shared memory (agents write it, so it is scanned too)
+[tools.list_notes]
+effect = "read"
+resource = "note:*"
+items = { path = "notes", resource = "note:{item.key}" }
+untrusted = true
+
 [tools.read_note]
 effect = "read"
 resource = "note:{args.key}"
+returns = "record"
+untrusted = true
 
 [tools.write_note]
 effect = "write"
 resource = "note:{args.key}"
+returns = "record"
 snapshot = { tool = "read_note", args = { key = "{args.key}" }, absent_on_error = true }
+sandbox = { kind = "put", record = { key = "{args.key}", text = "{args.text}" } }
 
 [tools.write_note.undo]
 kind = "restore"
@@ -104,3 +138,4 @@ effect = "write"
 resource = "note:{args.key}"
 snapshot = { tool = "read_note", args = { key = "{args.key}" }, absent_on_error = true }
 undo = { kind = "restore", tool = "write_note", args = { key = "{args.key}", text = "{revert.text}" } }
+sandbox = { kind = "delete", result = { key = "{args.key}", deleted = true } }
