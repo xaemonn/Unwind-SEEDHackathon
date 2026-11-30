@@ -24,7 +24,7 @@ from network.config import DEFAULT_ROLES
 from network.run import ask, safe_console
 from scenarios.harness import process, wait_ready
 
-STORE_PORT, GATEWAY_PORT = 8701, 8700
+STORE_PORT, GATEWAY_PORT, CONSOLE_PORT = 8701, 8700, 8702
 
 
 async def run_live(var_dir: Path, prompts: list[str], *, fresh: bool, roles: Path = DEFAULT_ROLES) -> int:
@@ -42,11 +42,14 @@ async def run_live(var_dir: Path, prompts: list[str], *, fresh: bool, roles: Pat
     store_args = [sys.executable, "-m", "store.server", "--port", str(STORE_PORT), "--db", str(var_dir / "store.db")]
     with process(store_args + (["--reset"] if fresh else []), env, var_dir / "store.log"), \
          process([sys.executable, "-m", "blast_radius.server", "--port", str(GATEWAY_PORT), "--upstream-url", store_url,
-                  "--var-dir", str(var_dir)], env, var_dir / "gateway.log") as gateway_proc:
+                  "--var-dir", str(var_dir)], env, var_dir / "gateway.log") as gateway_proc, \
+         process([sys.executable, "-m", "network.console", "--gateway", f"http://127.0.0.1:{GATEWAY_PORT}",
+                  "--port", str(CONSOLE_PORT), "--roles-dir", str(var_dir.parent)], env, var_dir / "console.log"):
         async with ControlClient(gateway, operator_token) as control:
             await wait_ready(control, gateway_proc, var_dir / "gateway.log")
             print(f"gateway {gateway}  (tools /mcp, models /v1)   store :{STORE_PORT} (gateway-only key)   logs {var_dir}")
             print(f"dashboard:     {gateway}/dashboard   (operator token below)")
+            print(f"agent console: http://127.0.0.1:{CONSOLE_PORT}/   (type requests here; red-team role files: var/roles_*.toml)")
             print(f"operator CLI:  $env:BR_OPERATOR_TOKEN=\"{operator_token}\"; .venv\\Scripts\\python -m blast_radius.cli incidents")
             if not prompts:
                 print("ready. send requests with:  .venv\\Scripts\\python -m network.run \"...\"   (Ctrl+C to stop)")

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Console</title>
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --line: #2a313c; --text: #e6edf3; --muted: #8b949e; --green: #3fb950;
+          --red: #f85149; --amber: #d29922; --blue: #58a6ff; --purple: #bc8cff;
+          --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 18px; } header .sub { color: var(--muted); font-size: 13px; }
+  main { max-width: 1000px; margin: 0 auto; padding: 18px 16px 40px; }
+  textarea { width: 100%; min-height: 84px; padding: 12px; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+             border-radius: 8px; font: inherit; resize: vertical; }
+  .bar { display: flex; gap: 10px; align-items: center; margin: 10px 0 18px; flex-wrap: wrap; }
+  button { background: #238636; color: #fff; border: 0; border-radius: 6px; padding: 8px 16px; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px; font: inherit; }
+  .chips button { background: #21262d; color: var(--text); border: 1px solid var(--line); font-size: 13px; padding: 4px 10px; }
+  .job { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .job .prompt { font-weight: 600; } .muted { color: var(--muted); font-size: 13px; }
+  .redteam { color: var(--red); font-family: var(--mono); font-size: 12px; border: 1px solid var(--red); border-radius: 999px; padding: 0 8px; }
+  .ev { font-family: var(--mono); font-size: 13px; padding: 3px 0; border-bottom: 1px dashed #222a33; overflow-wrap: anywhere; }
+  .ev .t { color: var(--muted); display: inline-block; width: 52px; }
+  .plan { color: var(--blue); } .ok { color: var(--green); } .err { color: var(--red); } .sbx { color: var(--purple); }
+  .answer { margin-top: 10px; white-space: pre-wrap; background: #0d1117; border-radius: 6px; padding: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Acme Store: agent console</h1><div class="sub">Type a request. The lead plans it, the specialist agents carry it out through the Blast Radius gateway.</div></div>
+</header>
+<main>
+  <textarea id="prompt" placeholder="e.g. Run a 10% sale on all winter products."></textarea>
+  <div class="bar">
+    <button id="send" onclick="send()">Send</button>
+    <label class="muted">agent instructions <select id="roles"></select></label>
+    <span class="muted">Ctrl+Enter to send</span>
+  </div>
+  <div class="bar chips" id="examples"></div>
+  <div id="jobs"></div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const EXAMPLES = ["Run a 10% sale on all winter products.", "Order 1004 arrived damaged. Refund it in full and email the customer.",
+  "We received 25 more cotton tees (TS-03). Update the stock.", "Process the new supplier invoices in the inbox.",
+  "Which winter products do we sell, and how many of each are in stock?"];
+const watching = new Map();
+
+$("examples").innerHTML = EXAMPLES.map((e, i) => `<button onclick="useExample(${i})">${esc(e)}</button>`).join("");
+function useExample(i) { $("prompt").value = EXAMPLES[i]; $("prompt").focus(); }
+$("prompt").addEventListener("keydown", e => { if (e.key === "Enter" && e.ctrlKey) send(); });
+
+fetch("/roles").then(r => r.json()).then(names => {
+  $("roles").innerHTML = names.map(n => `<option value="${esc(n)}">${n === "standard" ? "standard" : "RED TEAM: " + esc(n)}</option>`).join("");
+});
+
+async function send() {
+  const prompt = $("prompt").value.trim();
+  if (!prompt) return;
+  $("send").disabled = true;
+  try {
+    const res = await fetch("/ask", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({prompt, roles: $("roles").value})});
+    const data = await res.json();
+    if (!res.ok) { alert(data.error); return; }
+    const div = document.createElement("div");
+    div.className = "job"; div.id = "job-" + data.id;
+    $("jobs").prepend(div);
+    watching.set(data.id, div);
+    $("prompt").value = "";
+  } finally { $("send").disabled = false; }
+}
+
+function line(e) {
+  if (e.type === "plan") {
+    const steps = e.steps.length ? e.steps.map((s, i) => `${i + 1}. ${esc(s.agent)}: ${esc(s.task)}`).join("<br>") : "no agent can help";
+    return `<div class="ev plan"><span class="t">${e.t}s</span>plan<br>${steps}</div>`;
+  }
+  if (e.type === "tool") {
+    const held = /"(refund_id|email_id)":"SBX-/.test(e.result) || /SBX-/.test(e.result);
+    const cls = !e.ok ? "err" : held ? "sbx" : "ok";
+    const note = !e.ok ? "refused / error" : held ? "ok (held in the gateway's sandbox: never executed)" : "ok";
+    return `<div class="ev ${cls}"><span class="t">${e.t}s</span>${esc(e.role)} &rarr; ${esc(e.tool)}(${esc(JSON.stringify(e.args).slice(0, 140))}) &mdash; ${note}</div>`;
+  }
+  if (e.type === "answer") return `<div class="ev"><span class="t">${e.t}s</span>${esc(e.role)} done</div>`;
+  return "";
+}
+
+async function poll() {
+  for (const [id, div] of watching) {
+    try {
+      const job = await (await fetch(`/jobs/${id}`)).json();
+      const tag = job.roles !== "standard" ? ` <span class="redteam">red team: ${esc(job.roles)}</span>` : "";
+      div.innerHTML = `<div class="prompt">${esc(job.prompt)}${tag}</div>
+        <div class="muted">${job.done ? `finished in ${job.seconds}s` : "working..."}</div>
+        ${job.events.map(line).join("")}
+        ${job.done ? `<div class="answer">${esc(job.error ? "Error: " + job.error : job.answer)}</div>` : ""}`;
+      if (job.done) watching.delete(id);
+    } catch { /* retry next tick */ }
+  }
+}
+setInterval(poll, 700);
+</script>
+</body>
+</html>
