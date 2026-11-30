@@ -155,6 +155,7 @@ function renderIncidents(items) {
     }
     acts.push(`<button onclick="openReport('${i.id}')">Report</button>`);
     acts.push(`<button onclick="openCertIn('${i.id}')">CERT-In</button>`);
+    acts.push(`<button onclick="openGraph('${i.id}')">Blast radius</button>`);
     const blocked = i.damage_blocked_before_it_landed ? '<div class="muted">blocked at the door</div>' : "";
     return `<tr><td class="num">${esc(i.id)}</td><td>${esc(i.agent)}</td>
       <td><span class="pill s-${i.status}">${esc(i.status.replace("_", " "))}</span>${blocked}</td>
@@ -280,6 +281,56 @@ function markdown(md) {
   }
   flushTable(); if (pre) out.push("<pre>" + pre.join("\n") + "</pre>");
   return out.join("\n");
+}
+// ---- blast radius: where it came from, what it hit, what was done, who else was touched
+const ACTION_COLOUR = {restore: "#3fb950", inverse: "#3fb950", compensate: "#3fb950", delete_created: "#3fb950",
+  already_undone: "#8b949e", already_reverted: "#8b949e", conflict: "#d29922", irreversible: "#f85149", manual: "#f85149"};
+function blastGraph(i) {
+  const W = 980, colX = [10, 205, 400, 615, 800], boxW = 170, boxH = 40, gap = 14;
+  const cols = [[], [], [], [], []], edges = [];
+  const node = (col, label, sub, colour, dashed) => { cols[col].push({label, sub, colour, dashed}); return [col, cols[col].length - 1]; };
+  const sources = [...new Set(i.signals.filter(s => s.detector === "injection" && s.evidence.resource).map(s => s.evidence.resource))];
+  const agent = node(1, i.agent, i.status.replace("_", " "), i.agent === "out-of-band" ? "#ff7b72" : "#f85149");
+  sources.forEach(r => edges.push([node(0, r, i.blocked.includes(r) ? "quarantined for all agents" : "untrusted input", "#bc8cff"), agent]));
+  if (!sources.length) node(0, i.detectors.join(", "), "detected by", "#58a6ff");
+  const steps = (i.rollback || {}).steps || [];
+  const byResource = {};
+  steps.forEach(st => {
+    const key = st.resource || st.tool;
+    const n = node(2, key, `${st.action.replace("_", " ")} (#${st.target_seq})`, ACTION_COLOUR[st.action] || "#8b949e");
+    byResource[st.resource] = n; edges.push([agent, n]);
+  });
+  const held = i.discarded.length + i.released.length;
+  if (held) edges.push([agent, node(2, `${held} call(s) held`, i.released.length ? "released (false alarm)" : "never reached the store", "#bc8cff", true)]);
+  if (!steps.length && !held) node(2, "nothing reached the store", "stopped at the door", "#3fb950");
+  const readers = {};
+  (i.exposure || []).forEach(x => {
+    readers[x.reader] ||= node(3, x.reader, "read affected data", "#d29922");
+    edges.push([byResource[x.resource] || agent, readers[x.reader]]);
+  });
+  (i.repairs || []).forEach(r => {
+    const n = node(4, `${r.agent} task`, r.ok ? `re-run: ${r.rolled_back.length} write(s) redone` : "needs a person", r.ok ? "#3fb950" : "#f85149");
+    if (readers[r.agent]) edges.push([readers[r.agent], n]);
+  });
+  const rows = Math.max(...cols.map(c => c.length), 1), H = rows * (boxH + gap) + 40;
+  const pos = ([c, k]) => [colX[c], 30 + k * (boxH + gap)];
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="font-family:system-ui;font-size:12px">`;
+  ["source", "agent", "what it touched", "others exposed", "repair"].forEach((t, c) =>
+    svg += `<text x="${colX[c]}" y="16" fill="#8b949e" font-size="11">${t.toUpperCase()}</text>`);
+  edges.forEach(([a, b]) => { const [x1, y1] = pos(a), [x2, y2] = pos(b);
+    svg += `<path d="M${x1 + boxW} ${y1 + boxH / 2} C ${x1 + boxW + 30} ${y1 + boxH / 2}, ${x2 - 30} ${y2 + boxH / 2}, ${x2} ${y2 + boxH / 2}" stroke="#444c56" fill="none"/>`; });
+  cols.forEach((col, c) => col.forEach((n, k) => { const [x, y] = pos([c, k]);
+    svg += `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="#0d1117" stroke="${n.colour}" ${n.dashed ? 'stroke-dasharray="4 3"' : ""}/>
+      <text x="${x + 8}" y="${y + 16}" fill="#e6edf3">${esc(String(n.label).slice(0, 24))}</text>
+      <text x="${x + 8}" y="${y + 31}" fill="${n.colour}" font-size="11">${esc(String(n.sub).slice(0, 28))}</text>`; }));
+  return svg + "</svg>";
+}
+function openGraph(id) {
+  const i = incidentsCache.find(x => x.id === id);
+  if (!i) return;
+  $("reportTitle").textContent = `Blast radius ${id}`;
+  $("reportBody").innerHTML = blastGraph(i) + `<p class="muted">Green: put right. Amber: conflict or exposed, a person decides. Red: could not be undone. Purple dashed: held in the sandbox.</p>`;
+  $("report").showModal();
 }
 async function openCertIn(id) {
   try { const md = await api(`/control/incidents/${id}/cert-in`); $("reportTitle").textContent = `CERT-In draft ${id}`;
