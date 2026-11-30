@@ -13,6 +13,7 @@
     python -m blast_radius.cli report INC-0001 [--out f.md]  incident report, every claim citing a journal entry
     python -m blast_radius.cli cert-in INC-0001 [--out f.md] draft CERT-In report (6-hour rule, Annexure I)
     python -m blast_radius.cli privileges [--days 30]        least privilege: granted but unused tools
+    python -m blast_radius.cli whatif candidate.toml         would this policy have caught past incidents? false alarms?
     python -m blast_radius.cli incidents [INC-0001]          list, or one in full with its stopwatch
     python -m blast_radius.cli confirm|release INC-0001      decide a contained incident
     python -m blast_radius.cli freeze|reinstate <agent>
@@ -70,6 +71,8 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("cert-in", help="a draft CERT-In incident report (6-hour rule), from the journal")
     s.add_argument("incident_id")
     s.add_argument("--out", type=Path)
+    s = sub.add_parser("whatif", help="replay the journal through a candidate policy before using it")
+    s.add_argument("policy", type=Path, help="candidate policy TOML (e.g. a copy of config/policy.toml with changes)")
     s = sub.add_parser("privileges", help="least privilege: tools each agent was granted but never used")
     s.add_argument("--days", type=int, default=30)
     s = sub.add_parser("report", help="an incident report (Markdown) with the journal entry behind every claim")
@@ -115,6 +118,12 @@ async def _online(args: argparse.Namespace) -> Any:
                 args.out.write_text(text, encoding="utf-8")
                 return {"written": str(args.out)}, f"CERT-In draft written to {args.out}"
             return {"draft": text}, text
+        if args.command == "whatif":
+            data = await client.whatif(args.policy.read_text(encoding="utf-8"))
+            text = "\n".join(f"  {a['agent']:<17} {a['calls']:>4} calls  {a['verdict']}"
+                             + (f"  [{', '.join(a['would_contain_by'])} at #{a['would_contain_at']}]" if a["would_contain_at"] else "")
+                             for a in data["agents"]) + f"\n  note: {data['note']}"
+            return data, text
         if args.command == "privileges":
             data = await client.privileges(args.days)
             text = "\n".join(f"  {r['agent']:<17} used {len(r['used'])}/{len(r['granted'] or [])}  {r['suggestion']}"

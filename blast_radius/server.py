@@ -13,6 +13,7 @@ import asyncio
 import hmac
 import logging
 import time
+import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -30,6 +31,7 @@ from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
 from blast_radius.compliance import cert_in_draft, deadline, privilege_review
+from blast_radius import OUT_OF_BAND
 from blast_radius.config import Settings
 from blast_radius.envfile import load_env_file
 from blast_radius.core import GatewayCore
@@ -44,6 +46,7 @@ from blast_radius.monitor import Monitor
 from blast_radius.policy import Policy
 from blast_radius.repair import Repairer
 from blast_radius.rollback import RollbackEngine
+from blast_radius.whatif import replay as whatif_replay
 from blast_radius.upstream import McpUpstream, connect_http
 
 log = logging.getLogger("blast_radius")
@@ -257,6 +260,28 @@ def create_app(settings: Settings) -> Starlette:
         return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
 
     @operator_only
+    async def whatif(request: Request) -> Response:
+        body = await request.json()
+        text = body.get("policy_toml") if isinstance(body, dict) else None
+        try:
+            candidate = Policy.from_dict(tomllib.loads(text)) if isinstance(text, str) else policy
+        except (tomllib.TOMLDecodeError, ValueError) as exc:
+            raise _BadRequest(f"candidate policy is invalid: {exc}") from None
+        actual = {}
+        for i in incidents().incidents.values():
+            if i.agent not in actual and i.agent != OUT_OF_BAND:  # direct DB edits have no agent calls to replay
+                strong = [s.entry_seq or s.seq or 0 for s in i.signals if s.severity >= policy.response.contain_at]
+                actual[i.agent] = (i.id, _call_before(min(strong) if strong else i.opened_seq, i.agent))
+        result = await whatif_replay(candidate, journal.entries(kinds=["tool_call"]), manifests, core().upstream, actual)
+        return JSONResponse(result)
+
+    def _call_before(seq: int, agent: str) -> int:
+        """The agent's tool call a signal belongs to (signals are journaled just before or after their call)."""
+        calls = [e.seq for e in journal.entries(agent=agent, kinds=["tool_call"])]
+        after = [c for c in calls if c >= seq]
+        return after[0] if after else (calls[-1] if calls else seq)
+
+    @operator_only
     async def privileges(request: Request) -> Response:
         days = int(request.query_params.get("days", 30))
         grants = {a.id: policy.for_agent(a.id).tools for a in registry.all()}
@@ -404,6 +429,7 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/incidents/{incident_id}/report", incident_report, methods=["GET"]),
             Route("/control/incidents/{incident_id}/cert-in", cert_in, methods=["GET"]),
             Route("/control/privileges", privileges),
+            Route("/control/whatif", whatif, methods=["POST"]),
             Route("/control/incidents/{incident_id}/{action}", incident_action, methods=["POST"]),
         ],
         lifespan=lifespan,

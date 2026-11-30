@@ -290,6 +290,9 @@ async def run_drills(var_dir: Path, *, only: set[str] | None = None, out: Out = 
             out(f"  incident reports and CERT-In drafts: {len(incidents)} each, in {reports}")
             privileges = await control.privileges()
             checks["least-privilege review runs"] = len(privileges) >= 5
+            whatif = await control.whatif(None)  # the current policy, replayed over the drills' own journal
+            out(f"  policy what-if (current policy): missed {whatif['missed'] or 'nothing'}, new alarms {whatif['new_alarms'] or 'none'}")
+            checks["replaying the policy misses no incident"] = not whatif["missed"]
             checks["every incident has a report"] = all(
                 "## Receipts" in (reports / f"{i['id']}.md").read_text(encoding="utf-8") for i in incidents)
             unexpected = [i["id"] for i in incidents if i["id"] not in drills.seen]
