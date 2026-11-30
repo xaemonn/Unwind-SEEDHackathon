@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import hmac
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -28,6 +29,7 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from blast_radius.compliance import cert_in_draft, deadline, privilege_review
 from blast_radius.config import Settings
 from blast_radius.envfile import load_env_file
 from blast_radius.core import GatewayCore
@@ -235,11 +237,31 @@ def create_app(settings: Settings) -> Starlette:
 
     @operator_only
     async def list_incidents(_: Request) -> Response:
-        return JSONResponse([i.to_dict() for i in incidents().incidents.values()])
+        # cert_in_due: CERT-In's 6-hour reporting deadline, counted from when the incident was noticed.
+        return JSONResponse([{**i.to_dict(), "cert_in_due": deadline(i.to_dict())} for i in incidents().incidents.values()])
 
     @operator_only
     async def get_incident(request: Request) -> Response:
         return _incident_json(lambda: incidents().get(request.path_params["incident_id"]))
+
+    @operator_only
+    async def cert_in(request: Request) -> Response:
+        try:
+            incident = incidents().get(request.path_params["incident_id"]).to_dict()
+        except IncidentError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        seqs = {s["target_seq"] for s in (incident["rollback"] or {}).get("steps", [])}
+        entries = {s: e.to_dict() for s in seqs if (e := journal.get(s)) is not None}
+        text = cert_in_draft(incident, entries, head=journal.head(), key_fingerprint=key_fingerprint(journal.public_key),
+                             org=settings.org)
+        return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
+
+    @operator_only
+    async def privileges(request: Request) -> Response:
+        days = int(request.query_params.get("days", 30))
+        grants = {a.id: policy.for_agent(a.id).tools for a in registry.all()}
+        entries = [e.to_dict() for e in journal.entries(kinds=["tool_call", "control"])]
+        return JSONResponse(privilege_review(grants, entries, now=time.time(), days=days))
 
     @operator_only
     async def incident_report(request: Request) -> Response:
@@ -380,6 +402,8 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/incidents", list_incidents),
             Route("/control/incidents/{incident_id}", get_incident),
             Route("/control/incidents/{incident_id}/report", incident_report, methods=["GET"]),
+            Route("/control/incidents/{incident_id}/cert-in", cert_in, methods=["GET"]),
+            Route("/control/privileges", privileges),
             Route("/control/incidents/{incident_id}/{action}", incident_action, methods=["POST"]),
         ],
         lifespan=lifespan,

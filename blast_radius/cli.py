@@ -11,6 +11,8 @@
     python -m blast_radius.cli consistency                   is the store exactly what the surviving actions say?
     python -m blast_radius.cli blocked | unblock <resource>  quarantined sources
     python -m blast_radius.cli report INC-0001 [--out f.md]  incident report, every claim citing a journal entry
+    python -m blast_radius.cli cert-in INC-0001 [--out f.md] draft CERT-In report (6-hour rule, Annexure I)
+    python -m blast_radius.cli privileges [--days 30]        least privilege: granted but unused tools
     python -m blast_radius.cli incidents [INC-0001]          list, or one in full with its stopwatch
     python -m blast_radius.cli confirm|release INC-0001      decide a contained incident
     python -m blast_radius.cli freeze|reinstate <agent>
@@ -65,6 +67,11 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("agents", help="every agent and its mode (active / forked / frozen)")
     sub.add_parser("consistency", help="the whole store against every action that survived")
     sub.add_parser("blocked", help="sources quarantined because they carried instructions aimed at agents")
+    s = sub.add_parser("cert-in", help="a draft CERT-In incident report (6-hour rule), from the journal")
+    s.add_argument("incident_id")
+    s.add_argument("--out", type=Path)
+    s = sub.add_parser("privileges", help="least privilege: tools each agent was granted but never used")
+    s.add_argument("--days", type=int, default=30)
     s = sub.add_parser("report", help="an incident report (Markdown) with the journal entry behind every claim")
     s.add_argument("incident_id")
     s.add_argument("--out", type=Path, help="write to this file instead of printing")
@@ -101,6 +108,19 @@ async def _online(args: argparse.Namespace) -> Any:
         if args.command == "exposure":
             data = await client.exposure(args.agent, args.from_seq)
             return data, report.exposure(data, args.agent)
+        if args.command == "cert-in":
+            text = await client.cert_in(args.incident_id)
+            if args.out:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(text, encoding="utf-8")
+                return {"written": str(args.out)}, f"CERT-In draft written to {args.out}"
+            return {"draft": text}, text
+        if args.command == "privileges":
+            data = await client.privileges(args.days)
+            text = "\n".join(f"  {r['agent']:<17} used {len(r['used'])}/{len(r['granted'] or [])}  {r['suggestion']}"
+                             + (f"; tried without grant: {', '.join(r['attempted_without_grant'])}" if r["attempted_without_grant"] else "")
+                             for r in data)
+            return data, text
         if args.command == "report":
             text = await client.incident_report(args.incident_id)
             if args.out:

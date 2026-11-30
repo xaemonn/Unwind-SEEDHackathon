@@ -85,12 +85,13 @@
       <section>
         <h2>Incidents</h2>
         <table>
-          <thead><tr><th>id</th><th>agent</th><th>status</th><th>detected by</th><th>detect to contain</th><th>detect to resolved</th><th></th></tr></thead>
+          <thead><tr><th>id</th><th>agent</th><th>status</th><th>detected by</th><th>detect to contain</th><th>detect to resolved</th><th title="CERT-In Directions 2022: report within 6 hours of noticing">CERT-In 6 h</th><th></th></tr></thead>
           <tbody id="incidents"></tbody>
         </table>
         <div id="noIncidents" class="empty">No incidents.</div>
       </section>
       <section><h2>Quarantined sources</h2><div id="blocked"></div></section>
+      <section><h2>Least privilege (CERT-In alert, 16 Oct 2026)</h2><div id="privileges" class="empty">loading...</div></section>
     </div>
     <section><h2>Journal, live</h2><div id="feed" class="feed"></div></section>
   </main>
@@ -152,11 +153,13 @@ function renderIncidents(items) {
       acts.push(`<button class="ok" onclick="incidentAction('${i.id}','release')">Release</button>`);
     }
     acts.push(`<button onclick="openReport('${i.id}')">Report</button>`);
+    acts.push(`<button onclick="openCertIn('${i.id}')">CERT-In</button>`);
     const blocked = i.damage_blocked_before_it_landed ? '<div class="muted">blocked at the door</div>' : "";
     return `<tr><td class="num">${esc(i.id)}</td><td>${esc(i.agent)}</td>
       <td><span class="pill s-${i.status}">${esc(i.status.replace("_", " "))}</span>${blocked}</td>
       <td>${i.detectors.map(esc).join(", ")}</td><td class="num">${secs(i.timings.detect_to_contain_s)}</td>
-      <td class="num">${stopwatch(i)}</td><td class="row">${acts.join("")}</td></tr>`;
+      <td class="num">${stopwatch(i)}</td><td class="num"><span class="due" data-due="${i.cert_in_due}"></span></td>
+      <td class="row">${acts.join("")}</td></tr>`;
   });
   $("incidents").innerHTML = rows.join("");
   $("noIncidents").hidden = items.length > 0;
@@ -167,6 +170,12 @@ function renderIncidents(items) {
 
 function tickClocks() {
   const now = Date.now() / 1000;
+  document.querySelectorAll(".due").forEach(el => {
+    const left = parseFloat(el.dataset.due) - now;
+    const h = Math.floor(Math.abs(left) / 3600), m = Math.floor(Math.abs(left) % 3600 / 60);
+    el.textContent = left > 0 ? `${h}h ${String(m).padStart(2, "0")}m left` : `overdue ${h}h ${m}m`;
+    el.className = "due " + (left < 3600 ? "s-fail" : "muted");
+  });
   document.querySelectorAll(".clock.live").forEach(el => el.textContent = "open " + (now - parseFloat(el.dataset.since)).toFixed(1) + " s");
 }
 
@@ -271,6 +280,21 @@ function markdown(md) {
   flushTable(); if (pre) out.push("<pre>" + pre.join("\n") + "</pre>");
   return out.join("\n");
 }
+async function openCertIn(id) {
+  try { const md = await api(`/control/incidents/${id}/cert-in`); $("reportTitle").textContent = `CERT-In draft ${id}`;
+    $("reportBody").innerHTML = markdown(md); $("report").showModal(); }
+  catch (err) { toast(err.message); }
+}
+async function refreshPrivileges() {
+  try {
+    const rows = await api("/control/privileges");
+    $("privileges").className = "";
+    $("privileges").innerHTML = `<table><thead><tr><th>agent</th><th>used / granted</th><th>suggestion</th></tr></thead><tbody>${
+      rows.map(r => `<tr><td>${esc(r.agent)}</td><td class="num">${r.used.length} / ${r.granted ? r.granted.length : "any"}</td>
+        <td>${esc(r.suggestion)}${r.attempted_without_grant.length ? ` <span class="s-fail">tried without grant: ${esc(r.attempted_without_grant.join(", "))}</span>` : ""}</td></tr>`).join("")
+    }</tbody></table>`;
+  } catch (err) { /* shown elsewhere */ }
+}
 async function openReport(id) {
   try { const md = await api(`/control/incidents/${id}/report`); $("reportTitle").textContent = `Report ${id}`;
     $("reportBody").innerHTML = markdown(md); $("report").showModal(); }
@@ -283,9 +307,11 @@ async function start() {
   lastSeq = 0; $("feed").innerHTML = "";
   try { const recent = await api("/control/health"); lastSeq = Math.max(0, recent.journal_head_seq - 60); } catch { return; }
   refresh();
+  refreshPrivileges();
 }
 $("token").addEventListener("keydown", e => { if (e.key === "Enter") saveToken(); });
 setInterval(refresh, 1000);
+setInterval(refreshPrivileges, 10000);
 setInterval(tickClocks, 100);
 start();
 </script>

@@ -286,7 +286,10 @@ async def run_drills(var_dir: Path, *, only: set[str] | None = None, out: Out = 
             reports.mkdir(exist_ok=True)
             for incident in incidents:  # one Markdown report per incident, for the team and the judges
                 (reports / f"{incident['id']}.md").write_text(await control.incident_report(incident["id"]), encoding="utf-8")
-            out(f"  incident reports: {len(incidents)} written to {reports}")
+                (reports / f"{incident['id']}.cert-in.md").write_text(await control.cert_in(incident["id"]), encoding="utf-8")
+            out(f"  incident reports and CERT-In drafts: {len(incidents)} each, in {reports}")
+            privileges = await control.privileges()
+            checks["least-privilege review runs"] = len(privileges) >= 5
             checks["every incident has a report"] = all(
                 "## Receipts" in (reports / f"{i['id']}.md").read_text(encoding="utf-8") for i in incidents)
             unexpected = [i["id"] for i in incidents if i["id"] not in drills.seen]

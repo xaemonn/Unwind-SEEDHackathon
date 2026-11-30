@@ -1,0 +1,9 @@
+# CERT-In point of contact, used in the draft incident reports. Copy to config/org.toml and fill in.
+[contact]
+Name = "[name]"
+Designation = "[designation]"
+"Organisation Name" = "[organisation]"
+"Office Address" = "[address]"
+"Email ID" = "[email]"
+"Mobile No." = "[mobile]"
+"Office Phone" = "[phone]"
