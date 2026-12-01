@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blast Radius</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
   :root {
     --bg: #131313; --panel: #1b1b1b; --line: #2c2c2c; --text: #ffffff; --muted: #9a9a9a;
@@ -68,6 +69,23 @@
   .s-recovered, .s-released, .s-active, .s-pass, .ok { color: #b6f419; }
   section h2 { color: #b6f419; }
   ::selection { background: #b6f419; color: #000; }
+
+  /* product look, shared with the homepage */
+  body { font-family: Inter, system-ui, sans-serif !important; background: #0e0e0d !important; }
+  header h1, .job .prompt, dialog .md h1 { font-family: "Instrument Serif", Georgia, serif !important; font-weight: 400 !important; letter-spacing: -.5px; }
+  header h1 { font-size: 34px !important; }
+  section h2 { font-family: "JetBrains Mono", monospace !important; font-size: 11.5px !important; letter-spacing: 2px !important; }
+  .feed, .num, .clock, code, .ev, td.num { font-family: "JetBrains Mono", ui-monospace, monospace !important; }
+  section, .job { background: #151514 !important; border-color: #2a2a27 !important; border-radius: 14px !important; }
+  .agent { border-radius: 10px !important; background: #111110; }
+  .homelink { text-decoration: none; color: #9b9a93; font-size: 13px; margin-right: 6px; } .homelink:hover { color: #b6f419; }
+
+  header h1::after { content: none !important; }
+  header h1 a { text-decoration: none; }
+  main { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) !important; }
+  td.row { display: flex; flex-wrap: wrap; gap: 6px; max-width: 210px; }
+  td.row button { padding: 4px 11px !important; font-size: 12px !important; }
+  td { vertical-align: middle !important; }
 </style>
 </head>
 <body>
@@ -81,7 +99,7 @@
 
 <div id="app" hidden>
   <header>
-    <div><h1>Blast Radius</h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
+    <div><a class="homelink" href="/">&larr; home</a><h1><a href="/" style="color:inherit">blast radius<span style="color:#b6f419">.</span></a></h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
     <div class="spacer"></div>
     <a class="stat" href="http://127.0.0.1:8702/" target="_blank" style="color:var(--blue)">agent console &#8599;</a>
     <div class="stat">journal <b id="head">-</b></div>
@@ -389,6 +407,19 @@ setInterval(refresh, 1000);
 setInterval(refreshPrivileges, 10000);
 setInterval(tickClocks, 100);
 start();
+</script>
+<script src="/tour.js"></script>
+<script>
+brTour.setup([
+  {title: "The operator dashboard", text: "This is the live system. Everything here updates every second. Press Next for a short tour; the ? button replays it."},
+  {sel: "#agents", title: "Agents", text: "Each card is one AI agent. Green is working normally, amber means it's contained in the sandbox, red means frozen. Tap Freeze or Reinstate to act."},
+  {sel: "#incidents", title: "Incidents", text: "Every attack shows up here with a stopwatch. If one says 'contained', tap Confirm (roll it back) or Release (false alarm)."},
+  {sel: "#incidents", title: "Reports and graphs", text: "On any incident, tap Report for the full story, Blast radius for the picture, and CERT-In for the regulator-ready draft."},
+  {sel: "#blocked", title: "Quarantines and tool pins", text: "Poisoned documents and tools whose definitions changed are held here until you unblock or approve them."},
+  {sel: "#feed", title: "Live journal", text: "Every action as it happens, in the signed journal. Red is an alarm, purple was held in the sandbox, green is an undo."},
+  {sel: "#checks", title: "Prove it", text: "Consistency check: is the store exactly what all surviving actions say? Verify journal: are the receipts intact?"},
+  {title: "Try it", text: "Open the agent console (top right) and send a request, or run the drills, and watch this page react."},
+], "dashboard", 900);
 </script>
 </body>
 </html>

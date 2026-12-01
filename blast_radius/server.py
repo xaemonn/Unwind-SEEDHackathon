@@ -27,7 +27,8 @@ from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
 from blast_radius.compliance import cert_in_draft, deadline, privilege_review
@@ -53,6 +54,7 @@ from blast_radius.upstream import McpUpstream, connect_http
 log = logging.getLogger("blast_radius")
 
 DASHBOARD = Path(__file__).with_name("static") / "dashboard.html"
+HOME = Path(__file__).with_name("static") / "home.html"
 UPSTREAM_CONNECT_ATTEMPTS = 20
 UPSTREAM_RETRY_SECONDS = 0.5
 
@@ -167,6 +169,13 @@ def create_app(settings: Settings) -> Starlette:
         if from_seq < 1:
             raise _BadRequest("from_seq must be >= 1")
         return agent, from_seq
+
+    async def tour_js(_: Request) -> Response:
+        return Response((HOME.parent / "tour.js").read_text(encoding="utf-8"), media_type="application/javascript",
+                        headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
+
+    async def home(_: Request) -> Response:
+        return HTMLResponse(HOME.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
     async def dashboard(_: Request) -> Response:
         # The page itself is public; everything it shows comes from the control API, which needs the token.
@@ -431,6 +440,9 @@ def create_app(settings: Settings) -> Starlette:
     return Starlette(
         routes=[
             Route("/mcp", endpoint=_AgentMcpEndpoint(registry, session_manager), methods=["GET", "POST", "DELETE"]),
+            Route("/", home),
+            Route("/tour.js", tour_js),
+            Mount("/static", StaticFiles(directory=str(HOME.parent)), name="static"),
             Route("/dashboard", dashboard),
             Route("/control/health", health),
             Route("/control/public-key", public_key),

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Console</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
   :root { --bg: #131313; --panel: #1b1b1b; --line: #2c2c2c; --text: #ffffff; --muted: #9a9a9a; --green: #b6f419;
           --red: #f85149; --amber: #d29922; --blue: #b6f419; --purple: #bc8cff;
@@ -39,10 +40,22 @@
   .s-recovered, .s-released, .s-active, .s-pass, .ok { color: #b6f419; }
   section h2 { color: #b6f419; }
   ::selection { background: #b6f419; color: #000; }
+
+  /* product look, shared with the homepage */
+  body { font-family: Inter, system-ui, sans-serif !important; background: #0e0e0d !important; }
+  header h1, .job .prompt, dialog .md h1 { font-family: "Instrument Serif", Georgia, serif !important; font-weight: 400 !important; letter-spacing: -.5px; }
+  header h1 { font-size: 34px !important; }
+  section h2 { font-family: "JetBrains Mono", monospace !important; font-size: 11.5px !important; letter-spacing: 2px !important; }
+  .feed, .num, .clock, code, .ev, td.num { font-family: "JetBrains Mono", ui-monospace, monospace !important; }
+  section, .job { background: #151514 !important; border-color: #2a2a27 !important; border-radius: 14px !important; }
+  .agent { border-radius: 10px !important; background: #111110; }
+  .homelink { text-decoration: none; color: #9b9a93; font-size: 13px; margin-right: 6px; } .homelink:hover { color: #b6f419; }
+
+  header h1::after { content: none !important; }
 </style>
 </head>
 <body>
-<header>
+<header><a class="homelink" href="http://127.0.0.1:8700/">&larr; home</a>
   <div><h1>Acme Store: agent console</h1><div class="sub">Type a request. The lead plans it, the specialist agents carry it out through the Blast Radius gateway.</div></div>
 </header>
 <main>
@@ -118,6 +131,16 @@ async function poll() {
   }
 }
 setInterval(poll, 700);
+</script>
+<script src="http://127.0.0.1:8700/tour.js"></script>
+<script>
+if (window.brTour) brTour.setup([
+  {title: "The agent console", text: "Talk to the store's AI agents the way a customer or manager would. Press Next for a quick tour."},
+  {sel: "#examples", title: "Pick an example", text: "Tap any of these to fill in a request, or write your own."},
+  {sel: "#roles", title: "Normal or red team", text: "Standard runs the real agents. A RED TEAM option runs them with tampered instructions: watch the gateway catch them."},
+  {sel: "#send", title: "Send", text: "Tap Send (or Ctrl+Enter). The lead agent plans the work and the specialists carry it out."},
+  {sel: "#jobs", title: "Watch it happen", text: "Every tool call appears here. Purple means it was held in the gateway's sandbox and never ran. Then check the dashboard for the incident."},
+], "console", 900);
 </script>
 </body>
 </html>

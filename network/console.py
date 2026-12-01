@@ -42,7 +42,8 @@ def create_app(gateway: str, roles_dir: Path) -> Starlette:
         return HTMLResponse(PAGE.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
     async def roles(_: Request) -> Response:
-        return JSONResponse(sorted(role_files()))
+        names = role_files()
+        return JSONResponse(["standard", *sorted(n for n in names if n != "standard")])  # the real agents come first
 
     async def ask(request: Request) -> Response:
         try:
