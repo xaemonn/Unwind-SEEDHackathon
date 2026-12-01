@@ -84,6 +84,12 @@ class ControlClient:
     async def whatif(self, policy_toml: str | None) -> dict[str, Any]:
         return await self._request("POST", "/control/whatif", json={"policy_toml": policy_toml})
 
+    async def tools(self) -> list[dict[str, Any]]:
+        return await self._request("GET", "/control/tools")
+
+    async def approve_tool(self, name: str) -> dict[str, Any]:
+        return await self._request("POST", f"/control/tools/{name}/approve")
+
     async def privileges(self, days: int = 30) -> list[dict[str, Any]]:
         return await self._request("GET", "/control/privileges", params={"days": days})
 

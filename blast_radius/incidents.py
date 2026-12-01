@@ -131,6 +131,7 @@ class IncidentManager:
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._tasks: set[asyncio.Task[Any]] = set()
         self.repairer: Repairer | None = None  # set by the server when a model endpoint is available
+        self._tool_incidents: dict[str, Incident] = {}
 
     # ------------------------------------------------------------------ guard hooks (called by the core)
     def extra_tools(self, agent: str) -> list[types.Tool]:
@@ -219,6 +220,27 @@ class IncidentManager:
         self._spawn(self._check_recovery(incident, scope))
         log.warning("%s: %d out-of-band change(s) %s", incident_id, len(findings), incident.status.value)
         return incident
+
+    def record_tool_change(self, tool: str, reason: str, evidence: dict[str, Any]) -> Incident:
+        """The tool server changed (or added) a tool after start-up. Agents keep the pinned version; a person decides."""
+        now = self._clock()
+        signal = Signal("tool_pin", Severity.CRITICAL, OUT_OF_BAND, tool, f"tool {tool}: {reason}", evidence, ts=now)
+        signal.seq = self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, tool=tool, meta={
+            "action": "signal", "subject": OUT_OF_BAND, **{k: v for k, v in signal.to_dict().items() if k != "seq"}}).seq
+        incident_id = f"INC-{len(self.incidents) + 1:04d}"
+        opened = self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, tool=tool, meta={
+            "action": "tool_held", "incident": incident_id, "subject": OUT_OF_BAND, "tool": tool})
+        incident = Incident(id=incident_id, agent=OUT_OF_BAND, status=Status.NEEDS_ATTENTION, signals=[signal],
+                            opened_seq=opened.seq, t_first_signal=now, t_contained=now,
+                            onset_seq=evidence.get("journal_seq"), onset_reason=f"tool {tool} held: {reason}")
+        self.incidents[incident_id] = incident
+        self._tool_incidents[tool] = incident
+        return incident
+
+    def tool_approved(self, tool: str, *, by: str = "operator") -> None:
+        incident = self._tool_incidents.pop(tool, None)
+        if incident is not None:
+            incident.status, incident.resolved_by, incident.t_resolved = Status.RECOVERED, by, self._clock()
 
     async def _check_recovery(self, incident: Incident, scope: set[str]) -> None:
         assert incident.onset_seq is not None

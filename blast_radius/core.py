@@ -73,6 +73,7 @@ class GatewayCore:
         self.upstream = upstream
         self.guard = guard
         self.observer: Observer | None = None
+        self.pins: Any = None  # toolpin.ToolPins: tool definitions pinned at start-up
         # The last state the gateway saw for each record (None = known not to exist). Anything that
         # differs from this without a journaled call in between was changed out of band.
         self.known: dict[str, dict[str, Any] | None] = {}
@@ -102,6 +103,8 @@ class GatewayCore:
 
     async def list_tools(self, agent: str) -> list[types.Tool]:
         tools = await self.upstream.list_tools()
+        if self.pins is not None:
+            tools = self.pins.check(tools)  # agents only ever see the pinned definitions
         if self.guard is not None:
             tools = [*tools, *self.guard.extra_tools(agent)]  # honeypots: visible, never needed
         return tools
@@ -113,6 +116,9 @@ class GatewayCore:
         meta = dict(meta or {})
         manifest = self.manifests.get(name)
         guarded = self.guard is not None and agent != GATEWAY_AGENT and kind == KIND_TOOL_CALL
+        held = self.pins.blocked(name) if self.pins is not None and agent != GATEWAY_AGENT else None
+        if held:
+            return self.refuse(agent, name, args, manifest, meta, f"tool {name} is held: {held}; an operator must approve it", kind=kind)
         if guarded:
             handled = await self.guard.before_call(agent, name, args, manifest, meta)
             if handled is not None:
@@ -146,6 +152,11 @@ class GatewayCore:
         if manifest.resource_for(args) != resource or not self.lock_for(resource).locked():
             raise RuntimeError(f"call_tool_locked: caller must hold the lock for {resource}")
         return await self._guarded(agent, manifest, name, args, resource, kind, meta)
+
+    async def check_tools(self) -> None:
+        """Compare the tool server's current definitions with the pins (catches changes nobody listed yet)."""
+        if self.pins is not None:
+            self.pins.check(await self.upstream.list_tools())
 
     async def snapshot(self, manifest: ToolManifest, args: dict[str, Any]) -> SnapshotResult:
         """Read the current state of the record a call touches, using the manifest's snapshot tool."""

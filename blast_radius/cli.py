@@ -71,6 +71,8 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("cert-in", help="a draft CERT-In incident report (6-hour rule), from the journal")
     s.add_argument("incident_id")
     s.add_argument("--out", type=Path)
+    sub.add_parser("tools", help="pinned tool definitions, and any held because they changed")
+    sub.add_parser("approve-tool", help="accept a changed tool definition").add_argument("name")
     s = sub.add_parser("whatif", help="replay the journal through a candidate policy before using it")
     s.add_argument("policy", type=Path, help="candidate policy TOML (e.g. a copy of config/policy.toml with changes)")
     s = sub.add_parser("privileges", help="least privilege: tools each agent was granted but never used")
@@ -118,6 +120,13 @@ async def _online(args: argparse.Namespace) -> Any:
                 args.out.write_text(text, encoding="utf-8")
                 return {"written": str(args.out)}, f"CERT-In draft written to {args.out}"
             return {"draft": text}, text
+        if args.command == "tools":
+            data = await client.tools()
+            text = "\n".join(f"  {t['tool']:<22} {t['hash']}  {'HELD: ' + t['reason'] if t['held'] else 'pinned'}" for t in data)
+            return data, text
+        if args.command == "approve-tool":
+            data = await client.approve_tool(args.name)
+            return data, f"{args.name}: change approved, now pinned"
         if args.command == "whatif":
             data = await client.whatif(args.policy.read_text(encoding="utf-8"))
             text = "\n".join(f"  {a['agent']:<17} {a['calls']:>4} calls  {a['verdict']}"

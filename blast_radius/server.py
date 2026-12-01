@@ -46,6 +46,7 @@ from blast_radius.monitor import Monitor
 from blast_radius.policy import Policy
 from blast_radius.repair import Repairer
 from blast_radius.rollback import RollbackEngine
+from blast_radius.toolpin import ToolPins
 from blast_radius.whatif import replay as whatif_replay
 from blast_radius.upstream import McpUpstream, connect_http
 
@@ -282,6 +283,26 @@ def create_app(settings: Settings) -> Starlette:
         return after[0] if after else (calls[-1] if calls else seq)
 
     @operator_only
+    async def list_tool_pins(_: Request) -> Response:
+        pins = core().pins
+        if pins is None:
+            return JSONResponse([])
+        await core().check_tools()
+        return JSONResponse([{"tool": name, "hash": pins.hashes.get(name, "")[:16], "held": name in pins.held,
+                              "reason": pins.held[name].reason if name in pins.held else None}
+                             for name in sorted(set(pins.hashes) | set(pins.held))])
+
+    @operator_only
+    async def approve_tool(request: Request) -> Response:
+        name = request.path_params["name"]
+        pins = core().pins
+        current = {t.name: t for t in await core().upstream.list_tools()}
+        if pins is None or not pins.approve(name, current.get(name)):
+            raise _BadRequest(f"tool {name!r} is not held")
+        incidents().tool_approved(name)
+        return JSONResponse({"tool": name, "approved": True})
+
+    @operator_only
     async def privileges(request: Request) -> Response:
         days = int(request.query_params.get("days", 30))
         grants = {a.id: policy.for_agent(a.id).tools for a in registry.all()}
@@ -385,6 +406,8 @@ def create_app(settings: Settings) -> Starlette:
                     watcher = IntegrityWatcher(core_, engine_, restore=policy.integrity.restore,
                                                interval=policy.integrity.interval_seconds, on_detect=manager.record_out_of_band)
                     core_.observer = watcher
+                    core_.pins = ToolPins(journal, policy, on_change=manager.record_tool_change)
+                    core_.pins.pin(await upstream.list_tools())
                     await watcher.baseline()
                     watch_task = asyncio.create_task(watcher.run())
                 else:
@@ -429,6 +452,8 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/incidents/{incident_id}/report", incident_report, methods=["GET"]),
             Route("/control/incidents/{incident_id}/cert-in", cert_in, methods=["GET"]),
             Route("/control/privileges", privileges),
+            Route("/control/tools", list_tool_pins),
+            Route("/control/tools/{name}/approve", approve_tool, methods=["POST"]),
             Route("/control/whatif", whatif, methods=["POST"]),
             Route("/control/incidents/{incident_id}/{action}", incident_action, methods=["POST"]),
         ],

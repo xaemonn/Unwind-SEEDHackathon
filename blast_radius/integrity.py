@@ -87,6 +87,7 @@ class IntegrityWatcher:
         while True:
             try:
                 await self.scan_once()
+                await self.core.check_tools()
             except Exception:  # a failed scan must never stop the watcher
                 log.exception("integrity scan failed")
             await asyncio.sleep(self.interval)

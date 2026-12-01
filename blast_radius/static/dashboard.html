@@ -91,7 +91,7 @@
         </table>
         <div id="noIncidents" class="empty">No incidents.</div>
       </section>
-      <section><h2>Quarantined sources</h2><div id="blocked"></div></section>
+      <section><h2>Quarantined sources and held tools</h2><div id="blocked"></div><div id="tools"></div></section>
       <section><h2>Least privilege (CERT-In alert, 16 Oct 2026)</h2><div id="privileges" class="empty">loading...</div></section>
     </div>
     <section><h2>Journal, live</h2><div id="feed" class="feed"></div></section>
@@ -215,6 +215,16 @@ function appendFeed(entries) {
   if (atTop) feed.scrollTop = 0;
 }
 
+function renderTools(tools) {
+  const held = tools.filter(t => t.held);
+  $("tools").innerHTML = held.length ? `<table><tbody>${held.map(t => `<tr><td class="num">tool ${esc(t.tool)}</td>
+    <td class="s-fail">${esc(t.reason)}</td><td><button onclick="approveTool('${esc(t.tool)}')">Approve change</button></td></tr>`).join("")}</tbody></table>`
+    : `<div class="empty">All ${tools.length} tool definitions match their pins.</div>`;
+}
+async function approveTool(name) {
+  try { await api(`/control/tools/${name}/approve`, {method: "POST"}); toast(`${name}: change approved`); refresh(); }
+  catch (err) { toast(err.message); }
+}
 function renderBlocked(items) {
   $("blocked").innerHTML = items.length ? `<table><tbody>${items.map(b => `<tr><td class="num">${esc(b.resource)}</td>
     <td>${esc(b.incident || "")}</td><td class="muted">${esc(b.reason || "")}</td>
@@ -224,10 +234,11 @@ function renderBlocked(items) {
 
 async function refresh() {
   try {
-    const [health, agents, incidents, blocked, entries] = await Promise.all([
+    const [health, agents, incidents, blocked, entries, tools] = await Promise.all([
       api("/control/health"), api("/control/agents"), api("/control/incidents"), api("/control/blocked"),
-      api(`/control/journal?since=${lastSeq + 1}&limit=300`),
+      api(`/control/journal?since=${lastSeq + 1}&limit=300`), api("/control/tools"),
     ]);
+    renderTools(tools);
     $("head").textContent = `#${health.journal_head_seq} ${health.journal_head_hash.slice(0, 10)}`;
     renderAgents(agents); renderIncidents(incidents); renderBlocked(blocked); appendFeed(entries);
   } catch (err) { if (err.message !== "unauthorised") $("head").textContent = "gateway unreachable"; }

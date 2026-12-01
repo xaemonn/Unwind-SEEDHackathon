@@ -52,6 +52,9 @@ class GatewayAgent:
     async def list_tools(self) -> list[str]:
         return [tool.name for tool in (await self._require_session().list_tools()).tools]
 
+    async def list_tools_full(self) -> list[types.Tool]:
+        return list((await self._require_session().list_tools()).tools)
+
     async def call(self, tool: str, args: dict[str, Any]) -> Any:
         result = await self._require_session().call_tool(tool, args)
         text = "\n".join(block.text for block in result.content if isinstance(block, types.TextContent))
