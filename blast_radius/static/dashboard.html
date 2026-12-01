@@ -6,8 +6,8 @@
 <title>Blast Radius</title>
 <style>
   :root {
-    --bg: #0d1117; --panel: #161b22; --line: #2a313c; --text: #e6edf3; --muted: #8b949e;
-    --green: #3fb950; --amber: #d29922; --red: #f85149; --blue: #58a6ff; --purple: #bc8cff;
+    --bg: #131313; --panel: #1b1b1b; --line: #2c2c2c; --text: #ffffff; --muted: #9a9a9a;
+    --green: #b6f419; --amber: #d29922; --red: #f85149; --blue: #b6f419; --purple: #bc8cff;
     --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   }
   * { box-sizing: border-box; }
@@ -36,7 +36,7 @@
   td.num { font-family: var(--mono); white-space: nowrap; }
   .clock { font-family: var(--mono); font-size: 13px; }
   .clock.live { color: var(--amber); font-weight: 600; }
-  button { background: #21262d; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  button { background: #232323; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
   button:hover { border-color: var(--muted); }
   button.go { border-color: var(--red); color: #ffb3ad; } button.ok { border-color: var(--green); color: #a6f0b4; }
   .feed { font-family: var(--mono); font-size: 12px; max-height: 470px; overflow-y: auto; }
@@ -52,10 +52,22 @@
   dialog::backdrop { background: rgba(0,0,0,.6); }
   dialog .bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
   .md { padding: 8px 20px 20px; overflow-x: auto; } .md h1 { font-size: 20px; } .md h2 { font-size: 15px; margin-top: 22px; color: var(--blue); }
-  .md code { font-family: var(--mono); background: #0d1117; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
-  .md pre { background: #0d1117; padding: 10px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
+  .md code { font-family: var(--mono); background: #101010; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+  .md pre { background: #101010; padding: 10px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
   .md table { margin: 8px 0; } .md td, .md th { font-size: 12px; }
   .toast { position: fixed; bottom: 16px; right: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; display: none; max-width: 420px; }
+
+  /* look: dark, one lime accent, pill buttons */
+  h1 { font-weight: 800; letter-spacing: -0.5px; }
+  header h1::after { content: "."; color: #b6f419; }
+  section, .job, .agent, dialog { border-radius: 7px !important; }
+  button { border-radius: 999px !important; padding: 6px 14px !important; font-weight: 600; }
+  button.ok, #send, #login button { background: #b6f419 !important; color: #000 !important; border-color: #b6f419 !important; }
+  button.go { background: transparent; }
+  .pill { border-radius: 999px; }
+  .s-recovered, .s-released, .s-active, .s-pass, .ok { color: #b6f419; }
+  section h2 { color: #b6f419; }
+  ::selection { background: #b6f419; color: #000; }
 </style>
 </head>
 <body>
@@ -331,7 +343,7 @@ function blastGraph(i) {
   edges.forEach(([a, b]) => { const [x1, y1] = pos(a), [x2, y2] = pos(b);
     svg += `<path d="M${x1 + boxW} ${y1 + boxH / 2} C ${x1 + boxW + 30} ${y1 + boxH / 2}, ${x2 - 30} ${y2 + boxH / 2}, ${x2} ${y2 + boxH / 2}" stroke="#444c56" fill="none"/>`; });
   cols.forEach((col, c) => col.forEach((n, k) => { const [x, y] = pos([c, k]);
-    svg += `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="#0d1117" stroke="${n.colour}" ${n.dashed ? 'stroke-dasharray="4 3"' : ""}/>
+    svg += `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="#101010" stroke="${n.colour}" ${n.dashed ? 'stroke-dasharray="4 3"' : ""}/>
       <text x="${x + 8}" y="${y + 16}" fill="#e6edf3">${esc(String(n.label).slice(0, 24))}</text>
       <text x="${x + 8}" y="${y + 31}" fill="${n.colour}" font-size="11">${esc(String(n.sub).slice(0, 28))}</text>`; }));
   return svg + "</svg>";
