@@ -132,6 +132,7 @@ class IncidentManager:
         self._tasks: set[asyncio.Task[Any]] = set()
         self.repairer: Repairer | None = None  # set by the server when a model endpoint is available
         self._tool_incidents: dict[str, Incident] = {}
+        self._forgiven: dict[str, float] = {}  # agent -> when an operator last released or reinstated it
 
     # ------------------------------------------------------------------ guard hooks (called by the core)
     def extra_tools(self, agent: str) -> list[types.Tool]:
@@ -162,6 +163,12 @@ class IncidentManager:
 
     async def _raise(self, agent: str, signals: list[Signal]) -> None:
         async with self._locks[agent]:
+            # A rate signal computed before an operator vouched for the agent counts the burst they vouched for.
+            forgiven = self._forgiven.get(agent)
+            if forgiven is not None:
+                signals = [s for s in signals if not (s.detector == "rate" and s.ts <= forgiven)]
+                if not signals:
+                    return
             for s in signals:
                 s.seq = self.core.journal.append(
                     agent=GATEWAY_AGENT, kind=KIND_CONTROL, tool=s.tool,
@@ -379,6 +386,7 @@ class IncidentManager:
         self._open.pop(agent, None)
         self._exposures.pop(agent, None)
         self.monitor.forgive(agent)  # the burst an operator just vouched for must not trip the limit again
+        self._forgiven[agent] = self._clock()
 
     def _block_sources(self, incident: Incident) -> list[str]:
         """Cure the source: quarantine what carried the injected instructions, for every agent, so the
