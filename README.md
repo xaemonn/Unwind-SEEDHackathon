@@ -115,6 +115,35 @@ the model itself refused the injected instruction. The gateway still recorded th
 - a live journal feed;
 - one-click consistency and journal verification.
 
+## Newer features
+
+- **CERT-In draft reports** (India). Each incident becomes a draft in CERT-In's format: classified under
+  Annexure I, including item (xx) for AI and ML systems, with times in IST and the 6-hour deadline
+  counted from detection. The dashboard shows the countdown.
+  `python -m blast_radius.cli cert-in INC-0001 --out draft.md`. Put your contact details in
+  `config/org.toml` (copy `config/org.example.toml`).
+- **Least-privilege review**: tools each agent was granted but never used, and tools it tried without a
+  grant (recommended in CERT-In's 16 Oct 2026 alert on AI agents). `python -m blast_radius.cli privileges`
+- **Judge console** at http://127.0.0.1:8702: type requests in a browser and watch the plan and every
+  tool call. Red-team role files (`var/roles_*.toml`) can be picked from a menu. `scenarios.live` starts it.
+- **Blast-radius graph** on the dashboard for each incident: the source, the agent, what it touched,
+  what was done about it, who else was exposed, and what was repaired.
+- **Policy what-if**: replay the journal through a candidate policy before using it, to see which
+  incidents it catches earlier or misses, and what new alarms it raises.
+  `python -m blast_radius.cli whatif candidate.toml`
+- **Tool pinning** against MCP "rug pulls": tool definitions are pinned at start-up. A description
+  changed later, for example to carry injected instructions, never reaches the agents, and calls to
+  that tool are refused until an operator approves (`tools`, `approve-tool`). Drill F7 shows it.
+
+## How this compares
+
+- Agent-security platforms (Palo Alto Prisma AIRS, Zenity, Cisco AI Defense, Check Point/Lakera, ...) allow
+  or block calls; none of the eight compared in a November 2026 review documents undoing what an agent changed.
+- Rubrik Agent Rewind undoes agent changes in SaaS apps, holding conflicts for an admin. Blast Radius
+  also sits inline, so a harmful call can be stopped before it lands. It forks the agent into a
+  sandbox instead of stopping it, re-runs healthy work built on bad data, quarantines the poisoned
+  source, catches direct database edits and tool rug pulls, and writes the CERT-In draft.
+
 ## Finale runbook
 
 ```powershell
@@ -145,7 +174,7 @@ python -m venv .venv
 
 .\.venv\Scripts\python -m scenarios.drills               # 6 faults over HTTP with a stopwatch, prints PASS/FAIL
 .\.venv\Scripts\python -m scenarios.demo_v0 --tamper     # v0 story with the monitor off: manual rollback
-.\.venv\Scripts\python -m pytest                         # 62 tests, ~50 s (no API calls)
+.\.venv\Scripts\python -m pytest                         # 71 tests (no API calls)
 .\.venv\Scripts\python -m ruff check . --exclude .venv
 ```
 
