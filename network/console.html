@@ -4,11 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Console</title>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..600;1,6..72,300..600&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-  :root { --bg: #131313; --panel: #1b1b1b; --line: #2c2c2c; --text: #ffffff; --muted: #9a9a9a; --green: #b6f419;
-          --red: #f85149; --amber: #d29922; --blue: #b6f419; --purple: #bc8cff;
-          --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+  :root {
+    --bg: #f7f2e8; --panel: #fffdf6; --line: #e2d8c6; --text: #1b1411; --muted: #6f655a;
+    --green: #4c7a2a; --amber: #b7791f; --red: #c8361d; --blue: #c94d05; --purple: #7a4fb5;
+    --accent: #ff6a13; --espresso: #1b1510; --cream: #f3ead8;
+    --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
   header { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
@@ -17,41 +20,58 @@
   textarea { width: 100%; min-height: 84px; padding: 12px; background: var(--panel); color: var(--text); border: 1px solid var(--line);
              border-radius: 8px; font: inherit; resize: vertical; }
   .bar { display: flex; gap: 10px; align-items: center; margin: 10px 0 18px; flex-wrap: wrap; }
-  button { background: #b6f419; color: #fff; border: 0; border-radius: 6px; padding: 8px 16px; font: inherit; cursor: pointer; }
+  button { background: #1f0f0f; color: #fff; border: 0; border-radius: 6px; padding: 8px 16px; font: inherit; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px; font: inherit; }
-  .chips button { background: #232323; color: var(--text); border: 1px solid var(--line); font-size: 13px; padding: 4px 10px; }
+  .chips button { background: var(--panel); color: var(--text); border: 1px solid var(--line); font-size: 13px; padding: 4px 10px; }
   .job { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
   .job .prompt { font-weight: 600; } .muted { color: var(--muted); font-size: 13px; }
   .redteam { color: var(--red); font-family: var(--mono); font-size: 12px; border: 1px solid var(--red); border-radius: 999px; padding: 0 8px; }
-  .ev { font-family: var(--mono); font-size: 13px; padding: 3px 0; border-bottom: 1px dashed #222a33; overflow-wrap: anywhere; }
+  .ev { font-family: var(--mono); font-size: 13px; padding: 3px 0; border-bottom: 1px dashed var(--line); overflow-wrap: anywhere; }
   .ev .t { color: var(--muted); display: inline-block; width: 52px; }
   .plan { color: var(--blue); } .ok { color: var(--green); } .err { color: var(--red); } .sbx { color: var(--purple); }
-  .answer { margin-top: 10px; white-space: pre-wrap; background: #101010; border-radius: 6px; padding: 10px; }
+  .answer { margin-top: 10px; white-space: pre-wrap; background: #f1eadb; border-radius: 6px; padding: 10px; }
 
-  /* look: dark, one lime accent, pill buttons */
-  h1 { font-weight: 800; letter-spacing: -0.5px; }
-  header h1::after { content: "."; color: #b6f419; }
-  section, .job, .agent, dialog { border-radius: 7px !important; }
-  button { border-radius: 999px !important; padding: 6px 14px !important; font-weight: 600; }
-  button.ok, #send, #login button { background: #b6f419 !important; color: #000 !important; border-color: #b6f419 !important; }
-  button.go { background: transparent; }
-  .pill { border-radius: 999px; }
-  .s-recovered, .s-released, .s-active, .s-pass, .ok { color: #b6f419; }
-  section h2 { color: #b6f419; }
-  ::selection { background: #b6f419; color: #000; }
 
-  /* product look, shared with the homepage */
-  body { font-family: Inter, system-ui, sans-serif !important; background: #0e0e0d !important; }
-  header h1, .job .prompt, dialog .md h1 { font-family: "Instrument Serif", Georgia, serif !important; font-weight: 400 !important; letter-spacing: -.5px; }
-  header h1 { font-size: 34px !important; }
-  section h2 { font-family: "JetBrains Mono", monospace !important; font-size: 11.5px !important; letter-spacing: 2px !important; }
-  .feed, .num, .clock, code, .ev, td.num { font-family: "JetBrains Mono", ui-monospace, monospace !important; }
-  section, .job { background: #151514 !important; border-color: #2a2a27 !important; border-radius: 14px !important; }
-  .agent { border-radius: 10px !important; background: #111110; }
-  .homelink { text-decoration: none; color: #9b9a93; font-size: 13px; margin-right: 6px; } .homelink:hover { color: #b6f419; }
-
-  header h1::after { content: none !important; }
+  /* warm editorial look, shared with the homepage */
+  body { font-family: Inter, system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  ::selection { background: var(--accent); color: #fff; }
+  header { background: var(--espresso); color: var(--cream); border-bottom: 0 !important; padding: 16px 24px !important; }
+  header .sub, header .stat { color: rgba(243,234,216,.65) !important; } header .stat b { color: #fffaf0; }
+  header h1 { font: 400 34px/1 Newsreader, Georgia, serif !important; letter-spacing: -.035em; margin: 2px 0 4px !important; color: #fffaf0; }
+  header h1 a { color: inherit !important; text-decoration: none; } header h1 .dot { color: var(--accent); }
+  header button { background: transparent !important; color: var(--cream) !important; border-color: rgba(243,234,216,.3) !important; }
+  header button:hover { border-color: var(--cream) !important; }
+  header a.stat { color: #ffb27a !important; text-decoration: none; }
+  .homelink { text-decoration: none; color: rgba(243,234,216,.6); font: 500 11.5px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+  .homelink:hover { color: var(--accent); }
+  section, .job { background: var(--panel) !important; border: 1px solid var(--line) !important; border-radius: 12px !important;
+                  box-shadow: 0 18px 40px -34px rgba(60,40,20,.5); }
+  section h2 { font: 500 11.5px var(--mono) !important; letter-spacing: .12em !important; color: #c94d05 !important; display: flex; align-items: center; gap: 8px; }
+  section h2::before { content: ""; width: 6px; height: 6px; background: var(--accent); flex: none; }
+  .job .prompt, dialog .md h1 { font-family: Newsreader, Georgia, serif !important; font-weight: 400 !important; letter-spacing: -.02em; font-size: 22px; }
+  .feed, .num, .clock, code, .ev, td.num { font-family: var(--mono) !important; }
+  .agent { border-radius: 8px !important; background: #faf6ec; border-color: var(--line); }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px !important; padding: 6px 12px !important;
+           font: 500 11.5px var(--mono) !important; text-transform: uppercase; letter-spacing: .05em; cursor: pointer; }
+  button:hover { border-color: var(--text); }
+  button.go { border-color: var(--red); color: var(--red); background: transparent; }
+  button.ok, #send, #login button { background: #1f0f0f !important; color: #fff !important; border-color: #1f0f0f !important; }
+  #send { padding: 10px 20px !important; }
+  .pill { border-radius: 4px; text-transform: uppercase; font-size: 11px; letter-spacing: .04em; }
+  .feed div, .ev { border-bottom: 1px dashed var(--line) !important; }
+  .md code, .md pre, .answer { background: #f1eadb !important; }
+  dialog { background: var(--panel); color: var(--text); border-color: var(--line); border-radius: 12px !important; }
+  dialog::backdrop { background: rgba(27,21,16,.55); }
+  dialog .bar { background: var(--panel) !important; }
+  #login { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  #login h1 { font: 400 40px Newsreader, Georgia, serif; letter-spacing: -.03em; }
+  #login input, textarea, select { background: #fff !important; color: var(--text) !important; border: 1px solid var(--line) !important; }
+  textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .chips button { background: transparent !important; text-transform: none; letter-spacing: 0; font: 13px Inter, sans-serif !important; border-radius: 999px !important; }
+  .chips button:hover { background: var(--panel) !important; }
+  .toast { background: var(--espresso); color: var(--cream); border: 0; }
+  .k-oob { color: #a8321c; }
 </style>
 </head>
 <body>

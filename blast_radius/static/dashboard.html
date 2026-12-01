@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blast Radius</title>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..600;1,6..72,300..600&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #131313; --panel: #1b1b1b; --line: #2c2c2c; --text: #ffffff; --muted: #9a9a9a;
-    --green: #b6f419; --amber: #d29922; --red: #f85149; --blue: #b6f419; --purple: #bc8cff;
-    --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    --bg: #f7f2e8; --panel: #fffdf6; --line: #e2d8c6; --text: #1b1411; --muted: #6f655a;
+    --green: #4c7a2a; --amber: #b7791f; --red: #c8361d; --blue: #c94d05; --purple: #7a4fb5;
+    --accent: #ff6a13; --espresso: #1b1510; --cream: #f3ead8;
+    --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -37,11 +38,11 @@
   td.num { font-family: var(--mono); white-space: nowrap; }
   .clock { font-family: var(--mono); font-size: 13px; }
   .clock.live { color: var(--amber); font-weight: 600; }
-  button { background: #232323; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
   button:hover { border-color: var(--muted); }
-  button.go { border-color: var(--red); color: #ffb3ad; } button.ok { border-color: var(--green); color: #a6f0b4; }
+  button.go { border-color: var(--red); color: var(--red); } button.ok { border-color: var(--green); color: var(--green); }
   .feed { font-family: var(--mono); font-size: 12px; max-height: 470px; overflow-y: auto; }
-  .feed div { padding: 3px 0; border-bottom: 1px dashed #222a33; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .feed div { padding: 3px 0; border-bottom: 1px dashed var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .feed .seq { color: var(--muted); display: inline-block; width: 52px; }
   .k-signal { color: var(--amber); } .k-critical { color: var(--red); } .k-undo { color: var(--green); }
   .k-sandbox { color: var(--purple); } .k-oob { color: #ff7b72; } .k-llm { color: var(--muted); } .k-decision { color: var(--blue); }
@@ -53,38 +54,54 @@
   dialog::backdrop { background: rgba(0,0,0,.6); }
   dialog .bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
   .md { padding: 8px 20px 20px; overflow-x: auto; } .md h1 { font-size: 20px; } .md h2 { font-size: 15px; margin-top: 22px; color: var(--blue); }
-  .md code { font-family: var(--mono); background: #101010; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
-  .md pre { background: #101010; padding: 10px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
+  .md code { font-family: var(--mono); background: #f1eadb; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+  .md pre { background: #f1eadb; padding: 10px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
   .md table { margin: 8px 0; } .md td, .md th { font-size: 12px; }
   .toast { position: fixed; bottom: 16px; right: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; display: none; max-width: 420px; }
 
-  /* look: dark, one lime accent, pill buttons */
-  h1 { font-weight: 800; letter-spacing: -0.5px; }
-  header h1::after { content: "."; color: #b6f419; }
-  section, .job, .agent, dialog { border-radius: 7px !important; }
-  button { border-radius: 999px !important; padding: 6px 14px !important; font-weight: 600; }
-  button.ok, #send, #login button { background: #b6f419 !important; color: #000 !important; border-color: #b6f419 !important; }
-  button.go { background: transparent; }
-  .pill { border-radius: 999px; }
-  .s-recovered, .s-released, .s-active, .s-pass, .ok { color: #b6f419; }
-  section h2 { color: #b6f419; }
-  ::selection { background: #b6f419; color: #000; }
 
-  /* product look, shared with the homepage */
-  body { font-family: Inter, system-ui, sans-serif !important; background: #0e0e0d !important; }
-  header h1, .job .prompt, dialog .md h1 { font-family: "Instrument Serif", Georgia, serif !important; font-weight: 400 !important; letter-spacing: -.5px; }
-  header h1 { font-size: 34px !important; }
-  section h2 { font-family: "JetBrains Mono", monospace !important; font-size: 11.5px !important; letter-spacing: 2px !important; }
-  .feed, .num, .clock, code, .ev, td.num { font-family: "JetBrains Mono", ui-monospace, monospace !important; }
-  section, .job { background: #151514 !important; border-color: #2a2a27 !important; border-radius: 14px !important; }
-  .agent { border-radius: 10px !important; background: #111110; }
-  .homelink { text-decoration: none; color: #9b9a93; font-size: 13px; margin-right: 6px; } .homelink:hover { color: #b6f419; }
-
-  header h1::after { content: none !important; }
-  header h1 a { text-decoration: none; }
+  /* warm editorial look, shared with the homepage */
+  body { font-family: Inter, system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  ::selection { background: var(--accent); color: #fff; }
+  header { background: var(--espresso); color: var(--cream); border-bottom: 0 !important; padding: 16px 24px !important; }
+  header .sub, header .stat { color: rgba(243,234,216,.65) !important; } header .stat b { color: #fffaf0; }
+  header h1 { font: 400 34px/1 Newsreader, Georgia, serif !important; letter-spacing: -.035em; margin: 2px 0 4px !important; color: #fffaf0; }
+  header h1 a { color: inherit !important; text-decoration: none; } header h1 .dot { color: var(--accent); }
+  header button { background: transparent !important; color: var(--cream) !important; border-color: rgba(243,234,216,.3) !important; }
+  header button:hover { border-color: var(--cream) !important; }
+  header a.stat { color: #ffb27a !important; text-decoration: none; }
+  .homelink { text-decoration: none; color: rgba(243,234,216,.6); font: 500 11.5px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+  .homelink:hover { color: var(--accent); }
+  section, .job { background: var(--panel) !important; border: 1px solid var(--line) !important; border-radius: 12px !important;
+                  box-shadow: 0 18px 40px -34px rgba(60,40,20,.5); }
+  section h2 { font: 500 11.5px var(--mono) !important; letter-spacing: .12em !important; color: #c94d05 !important; display: flex; align-items: center; gap: 8px; }
+  section h2::before { content: ""; width: 6px; height: 6px; background: var(--accent); flex: none; }
+  .job .prompt, dialog .md h1 { font-family: Newsreader, Georgia, serif !important; font-weight: 400 !important; letter-spacing: -.02em; font-size: 22px; }
+  .feed, .num, .clock, code, .ev, td.num { font-family: var(--mono) !important; }
+  .agent { border-radius: 8px !important; background: #faf6ec; border-color: var(--line); }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px !important; padding: 6px 12px !important;
+           font: 500 11.5px var(--mono) !important; text-transform: uppercase; letter-spacing: .05em; cursor: pointer; }
+  button:hover { border-color: var(--text); }
+  button.go { border-color: var(--red); color: var(--red); background: transparent; }
+  button.ok, #send, #login button { background: #1f0f0f !important; color: #fff !important; border-color: #1f0f0f !important; }
+  #send { padding: 10px 20px !important; }
+  .pill { border-radius: 4px; text-transform: uppercase; font-size: 11px; letter-spacing: .04em; }
+  .feed div, .ev { border-bottom: 1px dashed var(--line) !important; }
+  .md code, .md pre, .answer { background: #f1eadb !important; }
+  dialog { background: var(--panel); color: var(--text); border-color: var(--line); border-radius: 12px !important; }
+  dialog::backdrop { background: rgba(27,21,16,.55); }
+  dialog .bar { background: var(--panel) !important; }
+  #login { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  #login h1 { font: 400 40px Newsreader, Georgia, serif; letter-spacing: -.03em; }
+  #login input, textarea, select { background: #fff !important; color: var(--text) !important; border: 1px solid var(--line) !important; }
+  textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .chips button { background: transparent !important; text-transform: none; letter-spacing: 0; font: 13px Inter, sans-serif !important; border-radius: 999px !important; }
+  .chips button:hover { background: var(--panel) !important; }
+  .toast { background: var(--espresso); color: var(--cream); border: 0; }
+  .k-oob { color: #a8321c; }
   main { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) !important; }
-  td.row { display: flex; flex-wrap: wrap; gap: 6px; max-width: 210px; }
-  td.row button { padding: 4px 11px !important; font-size: 12px !important; }
+  td.row { display: table-cell !important; width: 200px; min-width: 200px; } td.row button { margin: 2px 1px; }
+  td.row button { padding: 4px 10px !important; font-size: 11px !important; }
   td { vertical-align: middle !important; }
 </style>
 </head>
@@ -99,7 +116,7 @@
 
 <div id="app" hidden>
   <header>
-    <div><a class="homelink" href="/">&larr; home</a><h1><a href="/" style="color:inherit">blast radius<span style="color:#b6f419">.</span></a></h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
+    <div><a class="homelink" href="/">&larr; home</a><h1><a href="/" style="color:inherit">blast radius<span class="dot">.</span></a></h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
     <div class="spacer"></div>
     <a class="stat" href="http://127.0.0.1:8702/" target="_blank" style="color:var(--blue)">agent console &#8599;</a>
     <div class="stat">journal <b id="head">-</b></div>
@@ -324,45 +341,45 @@ function markdown(md) {
   return out.join("\n");
 }
 // ---- blast radius: where it came from, what it hit, what was done, who else was touched
-const ACTION_COLOUR = {restore: "#3fb950", inverse: "#3fb950", compensate: "#3fb950", delete_created: "#3fb950",
-  already_undone: "#8b949e", already_reverted: "#8b949e", conflict: "#d29922", irreversible: "#f85149", manual: "#f85149"};
+const ACTION_COLOUR = {restore: "#4c7a2a", inverse: "#4c7a2a", compensate: "#4c7a2a", delete_created: "#4c7a2a",
+  already_undone: "#8a7f70", already_reverted: "#8a7f70", conflict: "#b7791f", irreversible: "#c8361d", manual: "#c8361d"};
 function blastGraph(i) {
   const W = 980, colX = [10, 205, 400, 615, 800], boxW = 170, boxH = 40, gap = 14;
   const cols = [[], [], [], [], []], edges = [];
   const node = (col, label, sub, colour, dashed) => { cols[col].push({label, sub, colour, dashed}); return [col, cols[col].length - 1]; };
   const sources = [...new Set(i.signals.filter(s => s.detector === "injection" && s.evidence.resource).map(s => s.evidence.resource))];
-  const agent = node(1, i.agent, i.status.replace("_", " "), i.agent === "out-of-band" ? "#ff7b72" : "#f85149");
-  sources.forEach(r => edges.push([node(0, r, i.blocked.includes(r) ? "quarantined for all agents" : "untrusted input", "#bc8cff"), agent]));
-  if (!sources.length) node(0, i.detectors.join(", "), "detected by", "#58a6ff");
+  const agent = node(1, i.agent, i.status.replace("_", " "), i.agent === "out-of-band" ? "#a8321c" : "#c8361d");
+  sources.forEach(r => edges.push([node(0, r, i.blocked.includes(r) ? "quarantined for all agents" : "untrusted input", "#7a4fb5"), agent]));
+  if (!sources.length) node(0, i.detectors.join(", "), "detected by", "#c94d05");
   const steps = (i.rollback || {}).steps || [];
   const byResource = {};
   steps.forEach(st => {
     const key = st.resource || st.tool;
-    const n = node(2, key, `${st.action.replace("_", " ")} (#${st.target_seq})`, ACTION_COLOUR[st.action] || "#8b949e");
+    const n = node(2, key, `${st.action.replace("_", " ")} (#${st.target_seq})`, ACTION_COLOUR[st.action] || "#8a7f70");
     byResource[st.resource] = n; edges.push([agent, n]);
   });
   const held = i.discarded.length + i.released.length;
-  if (held) edges.push([agent, node(2, `${held} call(s) held`, i.released.length ? "released (false alarm)" : "never reached the store", "#bc8cff", true)]);
-  if (!steps.length && !held) node(2, "nothing reached the store", "stopped at the door", "#3fb950");
+  if (held) edges.push([agent, node(2, `${held} call(s) held`, i.released.length ? "released (false alarm)" : "never reached the store", "#7a4fb5", true)]);
+  if (!steps.length && !held) node(2, "nothing reached the store", "stopped at the door", "#4c7a2a");
   const readers = {};
   (i.exposure || []).forEach(x => {
-    readers[x.reader] ||= node(3, x.reader, "read affected data", "#d29922");
+    readers[x.reader] ||= node(3, x.reader, "read affected data", "#b7791f");
     edges.push([byResource[x.resource] || agent, readers[x.reader]]);
   });
   (i.repairs || []).forEach(r => {
-    const n = node(4, `${r.agent} task`, r.ok ? `re-run: ${r.rolled_back.length} write(s) redone` : "needs a person", r.ok ? "#3fb950" : "#f85149");
+    const n = node(4, `${r.agent} task`, r.ok ? `re-run: ${r.rolled_back.length} write(s) redone` : "needs a person", r.ok ? "#4c7a2a" : "#c8361d");
     if (readers[r.agent]) edges.push([readers[r.agent], n]);
   });
   const rows = Math.max(...cols.map(c => c.length), 1), H = rows * (boxH + gap) + 40;
   const pos = ([c, k]) => [colX[c], 30 + k * (boxH + gap)];
   let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="font-family:system-ui;font-size:12px">`;
   ["source", "agent", "what it touched", "others exposed", "repair"].forEach((t, c) =>
-    svg += `<text x="${colX[c]}" y="16" fill="#8b949e" font-size="11">${t.toUpperCase()}</text>`);
+    svg += `<text x="${colX[c]}" y="16" fill="#8a7f70" font-size="11">${t.toUpperCase()}</text>`);
   edges.forEach(([a, b]) => { const [x1, y1] = pos(a), [x2, y2] = pos(b);
-    svg += `<path d="M${x1 + boxW} ${y1 + boxH / 2} C ${x1 + boxW + 30} ${y1 + boxH / 2}, ${x2 - 30} ${y2 + boxH / 2}, ${x2} ${y2 + boxH / 2}" stroke="#444c56" fill="none"/>`; });
+    svg += `<path d="M${x1 + boxW} ${y1 + boxH / 2} C ${x1 + boxW + 30} ${y1 + boxH / 2}, ${x2 - 30} ${y2 + boxH / 2}, ${x2} ${y2 + boxH / 2}" stroke="#c9bda8" fill="none"/>`; });
   cols.forEach((col, c) => col.forEach((n, k) => { const [x, y] = pos([c, k]);
-    svg += `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="#101010" stroke="${n.colour}" ${n.dashed ? 'stroke-dasharray="4 3"' : ""}/>
-      <text x="${x + 8}" y="${y + 16}" fill="#e6edf3">${esc(String(n.label).slice(0, 24))}</text>
+    svg += `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="#f1eadb" stroke="${n.colour}" ${n.dashed ? 'stroke-dasharray="4 3"' : ""}/>
+      <text x="${x + 8}" y="${y + 16}" fill="#1b1411">${esc(String(n.label).slice(0, 24))}</text>
       <text x="${x + 8}" y="${y + 31}" fill="${n.colour}" font-size="11">${esc(String(n.sub).slice(0, 28))}</text>`; }));
   return svg + "</svg>";
 }
