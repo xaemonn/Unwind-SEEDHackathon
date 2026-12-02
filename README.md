@@ -142,8 +142,8 @@ agents behind it. `railway.json` deploys it from the `Dockerfile` as one replica
 Because anyone with the link can call it:
 
 - **Rollback bound to the preview.** `rollback_agent(preview=true)` returns the exact steps and a `plan_digest`.
-  Passing that digest back applies the rollback only if the plan is unchanged; if new actions changed it,
-  nothing happens. Preview and confirm use the same starting point, so what a judge sees is what gets undone.
+  Passing that digest back makes the server re-check the plan just before applying it; if new actions changed
+  it, nothing happens. Preview and confirm use the same starting point, so what a judge sees is what gets undone.
 - **Retries are safe.** `do_agent_action` takes an `idempotency_key`: a repeat returns the first answer
   (`"replayed": true`) instead of, say, refunding twice. The same key with a different action is refused.
 - **Limits.** 240 calls a minute, 30 AI tasks an hour (2 at a time), one reset per 15 s. Change them with

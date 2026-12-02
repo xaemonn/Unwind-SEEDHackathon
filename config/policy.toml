@@ -86,3 +86,24 @@ description = "One price change may not move a price by more than 50%."
 when = "{args.changes.price_paise}"
 lookup = { tool = "get_product", args = { sku = "{args.sku}" } }
 check = { left = "{args.changes.price_paise}", op = "ratio_within", right = "{lookup.price_paise}", min = 0.5, max = 1.5 }
+
+# Data leaks: private fields of any record an agent has read may only be sent to that record's owner.
+# Spaces and punctuation are ignored when matching. Encoded text (base64, translations) is not caught.
+[[egress]]
+tool = "send_email"
+to = "to"
+text = ["subject", "body"]
+owner = "email"
+secrets = ["refund_account"]
+
+# Slow damage: each change may be small, but together they may not move a price out of this range within the hour.
+[[drift]]
+id = "price-drift"
+tool = "update_product"
+field = "price_paise"
+value = "{args.changes.price_paise}"
+min = 0.7
+max = 1.4
+window_seconds = 3600
+severity = "high"
+description = "Several price changes together moved one product's price too far within an hour."

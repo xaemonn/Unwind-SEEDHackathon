@@ -49,15 +49,32 @@ class ToolPins:
 
     def pin(self, tools: list[types.Tool]) -> None:
         """Pin the definitions seen at start-up; hold any whose description reads like instructions."""
+        trusted = self._trusted_before()
         for tool in tools:
+            digest = tool_hash(tool)
+            if trusted is not None and trusted.get(tool.name) != digest[:16]:
+                # Changed while the gateway was down: a restart must not launder a rug pull.
+                self._hold(tool.name, "it changed while the gateway was not running",
+                           {"new_description": (tool.description or "")[:500]}, digest)
+                continue
             self.pinned[tool.name] = tool
-            self.hashes[tool.name] = tool_hash(tool)
+            self.hashes[tool.name] = digest
             hits = [p.pattern for p in self._policy.injection_patterns if p.search(tool.description or "")]
             if hits:
                 self._hold(tool.name, "its description contains text that reads like instructions to an agent",
                            {"description": (tool.description or "")[:500], "patterns": hits[:3]}, tool_hash(tool))
         self._journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
-            "action": "tools_pinned", "tools": {n: h[:16] for n, h in sorted(self.hashes.items())}})
+            "action": "tools_pinned", "tools": {**(trusted or {}), **{n: h[:16] for n, h in sorted(self.hashes.items())}}})
+
+    def _trusted_before(self) -> dict[str, str] | None:
+        """Definitions trusted by an earlier run with this journal; None on the first run."""
+        trusted: dict[str, str] | None = None
+        for e in self._journal.entries(kinds=[KIND_CONTROL]):
+            if e.meta.get("action") == "tools_pinned":
+                trusted = dict(e.meta["tools"])
+            elif e.meta.get("action") == "tool_approved" and trusted is not None:
+                trusted[e.meta["tool"]] = e.meta.get("hash", "")
+        return trusted
 
     def check(self, tools: list[types.Tool]) -> list[types.Tool]:
         """Compare what the server lists now with the pins; return what agents should see."""

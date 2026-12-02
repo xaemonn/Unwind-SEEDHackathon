@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -25,10 +26,16 @@ class ToolResult:
     """An upstream result plus convenient accessors. ``raw`` is passed back to the agent untouched."""
 
     raw: types.CallToolResult
+    unavailable: bool = False  # the system could not be reached: this says nothing about its records
 
     @classmethod
     def error(cls, message: str) -> ToolResult:
         return cls(types.CallToolResult(content=[types.TextContent(type="text", text=message)], isError=True))
+
+    @classmethod
+    def unreachable(cls, why: str) -> ToolResult:
+        text = f"Blast Radius: the system is not reachable right now ({why}); nothing was confirmed. Try again shortly."
+        return cls(types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=True), unavailable=True)
 
     @classmethod
     def of(cls, data: dict[str, Any]) -> ToolResult:
@@ -77,8 +84,8 @@ class McpUpstream:
         try:
             return ToolResult(await self._session.call_tool(name, args))
         except Exception as exc:  # transport failure: report it as a tool error, never crash the gateway
-            log.exception("upstream call %s failed", name)
-            return ToolResult.error(f"Blast Radius: upstream call failed: {exc}")
+            log.warning("upstream call %s failed: %r", name, exc)
+            return ToolResult.unreachable(type(exc).__name__)
 
 
 @asynccontextmanager
@@ -90,3 +97,72 @@ async def connect_http(url: str, headers: dict[str, str] | None = None) -> Async
     ):
         await session.initialize()
         yield McpUpstream(session)
+
+
+class ReconnectingUpstream:
+    """One MCP connection that is re-made after the system restarts or the network drops.
+
+    Each connection lives in its own task, so its failure never takes the gateway down. Calls are never
+    retried here: a write whose answer was lost may have landed, and only the agent or operator can decide."""
+
+    def __init__(self, url: str, headers: dict[str, str] | None = None, *, call_timeout: float = 20, connect_timeout: float = 5) -> None:
+        self._url, self._headers = url, headers
+        self._call_timeout, self._connect_timeout = call_timeout, connect_timeout
+        self._lock = asyncio.Lock()
+        self._current: McpUpstream | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._closing = asyncio.Event()
+
+    async def _serve(self, ready: asyncio.Future[McpUpstream]) -> None:
+        try:
+            async with connect_http(self._url, self._headers) as upstream:
+                if not ready.done():
+                    ready.set_result(upstream)
+                await self._closing.wait()
+        except Exception as exc:
+            log.warning("upstream connection lost: %r", exc)
+        finally:
+            if not ready.done():
+                ready.set_exception(ConnectionError("could not connect"))
+
+    async def connect(self) -> tuple[McpUpstream, asyncio.Task[None]]:
+        async with self._lock:
+            if self._current is not None and self._task is not None and not self._task.done():
+                return self._current, self._task
+            self._current = None
+            ready: asyncio.Future[McpUpstream] = asyncio.get_running_loop().create_future()
+            task = self._task = asyncio.create_task(self._serve(ready))
+            try:
+                self._current = await asyncio.wait_for(ready, self._connect_timeout)
+            except (TimeoutError, ConnectionError):
+                task.cancel()
+                raise ConnectionError("could not connect") from None
+            return self._current, task
+
+    async def _race(self, work: asyncio.Task[Any], connection: asyncio.Task[None]) -> Any:
+        """Wait for an answer, but not longer than the connection lives."""
+        try:
+            await asyncio.wait({work, connection}, timeout=self._call_timeout, return_when=asyncio.FIRST_COMPLETED)
+            if work.done():
+                return work.result()
+            raise ConnectionError("connection lost" if connection.done() else "no answer in time")
+        finally:
+            if not work.done():
+                work.cancel()
+
+    async def list_tools(self) -> list[types.Tool]:
+        upstream, connection = await self.connect()
+        return await self._race(asyncio.create_task(upstream.list_tools()), connection)
+
+    async def call_tool(self, name: str, args: dict[str, Any]) -> ToolResult:
+        try:
+            upstream, connection = await self.connect()
+            return await self._race(asyncio.create_task(upstream.call_tool(name, args)), connection)
+        except Exception as exc:
+            return ToolResult.unreachable(str(exc) or type(exc).__name__)
+
+    async def aclose(self) -> None:
+        self._closing.set()
+        if self._task is not None:
+            await asyncio.wait({self._task}, timeout=5)
+            self._task.cancel()

@@ -15,7 +15,7 @@ from typing import Any
 from blast_radius import GATEWAY_AGENT, OUT_OF_BAND
 from blast_radius.journal import KIND_TOOL_CALL, Entry
 from blast_radius.manifest import ManifestSet
-from blast_radius.monitor import Monitor, Signal
+from blast_radius.monitor import CannotCheck, Monitor, Signal
 from blast_radius.policy import Policy
 from blast_radius.upstream import ToolResult, Upstream
 
@@ -52,7 +52,10 @@ async def replay(
         v = verdicts.setdefault(e.agent, AgentVerdict(e.agent, 0))
         v.calls += 1
         m = manifests.get(e.tool)
-        found = await monitor.before_call(e.agent, e.tool, dict(e.args), m, task=e.meta.get("task"))
+        try:
+            found = await monitor.before_call(e.agent, e.tool, dict(e.args), m, task=e.meta.get("task"))
+        except CannotCheck:
+            continue
         if not e.meta.get("sandboxed") and not e.meta.get("refused"):
             found += monitor.after_call(e.agent, m, e, _result(e))
         for s in found:

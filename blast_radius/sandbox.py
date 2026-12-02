@@ -160,6 +160,15 @@ class Sandbox:
         parent[last] = patched
         return ToolResult.of(data)
 
+    def adopt(self, held: list[Entry], manifest: Callable[[str], ToolManifest]) -> None:
+        """After a gateway restart: take back the calls held before it, as the journal recorded them."""
+        self.held = list(held)
+        for e in held:
+            self._counter = max(self._counter, int(str(e.meta["hold_id"]).rsplit("-", 1)[1]))
+            m = manifest(e.tool or "")
+            if e.resource and m.sandbox is not None and m.sandbox.kind != "fake":
+                self.overlay[e.resource] = e.after
+
     # ------------------------------------------------------------------ decisions
     async def release(self, execute_real: ExecuteReal) -> list[dict[str, Any]]:
         """False alarm: replay every held call for real, in the order the agent made them."""

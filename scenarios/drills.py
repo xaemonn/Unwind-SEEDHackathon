@@ -247,7 +247,7 @@ async def _background(agents: dict[str, GatewayAgent], stop: anyio.Event, tally:
                 await agents["inventory-agent"].call("adjust_stock", {"sku": "TS-03", "delta": 1})
                 tally["restocks"] += 1
         except AgentToolError as exc:
-            if "held" in str(exc):  # F7 holds a tampered tool for everyone on purpose: a refusal, not lost work
+            if "tool get_order is held" in str(exc):  # F7 holds a tampered tool for everyone on purpose: a refusal, not lost work
                 tally["held"] = tally.get("held", 0) + 1
             else:
                 tally["errors"] += 1

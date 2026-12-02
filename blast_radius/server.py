@@ -15,7 +15,7 @@ import logging
 import time
 import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +49,7 @@ from blast_radius.repair import Repairer
 from blast_radius.rollback import RollbackEngine
 from blast_radius.toolpin import ToolPins
 from blast_radius.whatif import replay as whatif_replay
-from blast_radius.upstream import McpUpstream, connect_http
+from blast_radius.upstream import ReconnectingUpstream
 
 log = logging.getLogger("blast_radius")
 
@@ -74,23 +74,22 @@ class _AgentMcpEndpoint:
 
 
 @asynccontextmanager
-async def _connect_upstream_with_retry(url: str, token: str | None) -> AsyncIterator[McpUpstream]:
+async def _connect_upstream_with_retry(url: str, token: str | None) -> AsyncIterator[ReconnectingUpstream]:
     """The store may still be starting; retry briefly rather than failing the whole gateway."""
     headers = {"Authorization": f"Bearer {token}"} if token else None
-    last_error: Exception | None = None
-    for _ in range(UPSTREAM_CONNECT_ATTEMPTS):
-        stack = AsyncExitStack()
-        try:
-            upstream = await stack.enter_async_context(connect_http(url, headers=headers))
-        except Exception as exc:  # connection refused, DNS, handshake...
-            await stack.aclose()
-            last_error = exc
-            await asyncio.sleep(UPSTREAM_RETRY_SECONDS)
-            continue
-        async with stack:
-            yield upstream
-        return
-    raise RuntimeError(f"could not connect to upstream MCP server at {url}: {last_error}")
+    upstream = ReconnectingUpstream(url, headers)
+    try:
+        for _ in range(UPSTREAM_CONNECT_ATTEMPTS):
+            try:
+                await upstream.connect()
+                break
+            except ConnectionError:  # refused, DNS, handshake...
+                await asyncio.sleep(UPSTREAM_RETRY_SECONDS)
+        else:
+            raise RuntimeError(f"could not connect to upstream MCP server at {url}")
+        yield upstream
+    finally:
+        await upstream.aclose()
 
 
 def create_app(settings: Settings) -> Starlette:
@@ -416,6 +415,7 @@ def create_app(settings: Settings) -> Starlette:
                 engine_ = RollbackEngine(core_)
                 manager = IncidentManager(core_, engine_, Monitor(policy, upstream), policy)
                 watch_task: asyncio.Task[None] | None = None
+                manager.restore()
                 if settings.guard:
                     core_.guard = manager
                     watcher = IntegrityWatcher(core_, engine_, restore=policy.integrity.restore,

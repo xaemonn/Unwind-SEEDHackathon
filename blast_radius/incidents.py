@@ -24,9 +24,9 @@ import mcp.types as types
 
 from blast_radius import GATEWAY_AGENT, OUT_OF_BAND
 from blast_radius.core import CallOutcome, GatewayCore
-from blast_radius.journal import KIND_CONTROL, Entry
+from blast_radius.journal import KIND_CONTROL, KIND_TOOL_CALL, Entry
 from blast_radius.manifest import ToolManifest
-from blast_radius.monitor import Monitor, Signal
+from blast_radius.monitor import CannotCheck, Monitor, Signal
 from blast_radius.policy import Policy, Severity
 from blast_radius.records import changed_fields
 from blast_radius.repair import Repairer
@@ -112,6 +112,12 @@ class Incident:
         }
 
 
+def _signal_from(e: Entry) -> Signal:
+    m = e.meta
+    return Signal(m["detector"], Severity.parse(m["severity"], "journal"), m["subject"], m.get("tool"), m["reason"],
+                  m.get("evidence") or {}, bool(m.get("pre_call")), m.get("task"), m.get("entry_seq"), e.seq, m.get("ts") or e.ts)
+
+
 class IncidentManager:
     """Implements the core's Guard hooks: every agent call passes before_call/after_call."""
 
@@ -132,6 +138,7 @@ class IncidentManager:
         self._tasks: set[asyncio.Task[Any]] = set()
         self.repairer: Repairer | None = None  # set by the server when a model endpoint is available
         self._tool_incidents: dict[str, Incident] = {}
+        self.restored = 0  # incidents rebuilt from the journal at start-up
         self._forgiven: dict[str, float] = {}  # agent -> when an operator last released or reinstated it
 
     # ------------------------------------------------------------------ guard hooks (called by the core)
@@ -143,7 +150,10 @@ class IncidentManager:
                           meta: dict[str, Any]) -> CallOutcome | None:
         if self.mode(agent) is AgentMode.FROZEN:
             return self.core.refuse(agent, name, args, m, meta, f"{agent} is frozen by an operator")
-        signals = await self.monitor.before_call(agent, name, args, m, task=meta.get("task"))
+        try:
+            signals = await self.monitor.before_call(agent, name, args, m, task=meta.get("task"))
+        except CannotCheck as exc:
+            return self.core.refuse(agent, name, args, m, meta, str(exc))
         if signals:
             await self._raise(agent, signals)
         incident = self._open.get(agent)
@@ -217,7 +227,7 @@ class IncidentManager:
         self.incidents[incident_id] = incident
         self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
             "action": "resolved", "incident": incident_id, "subject": OUT_OF_BAND, "status": incident.status.value,
-            "timings": incident.timings()})
+            "timings": incident.timings(), "record": self._record(incident)})
         scope = {entry.resource for entry, _, _ in findings if entry.resource}
         for step in steps:  # a re-issue repairs a healthy action recorded elsewhere (a refund lives on its order)
             for call in step.calls:
@@ -259,11 +269,7 @@ class IncidentManager:
     def _contain(self, agent: str, signals: list[Signal]) -> Incident:
         incident_id = f"INC-{len(self.incidents) + 1:04d}"
         now = self._clock()
-        sandbox = Sandbox(
-            agent=agent, incident_id=incident_id, journal=self.core.journal, upstream=self.core.upstream,
-            snapshot=self.core.snapshot, fake_results={h.name: h.result for h in self.policy.honeypots.values()},
-            blocked_read=self.core.blocked_read, redact=self.core.redact_collection,
-        )
+        sandbox = self._new_sandbox(agent, incident_id)
         opened = self.core.journal.append(
             agent=GATEWAY_AGENT, kind=KIND_CONTROL,
             meta={"action": "contained", "incident": incident_id, "subject": agent, "signals": [s.seq for s in signals]},
@@ -277,6 +283,13 @@ class IncidentManager:
         self.incidents[incident_id] = incident
         log.warning("%s: %s contained (%s)", incident_id, agent, ", ".join(sorted({s.detector for s in signals})))
         return incident
+
+    def _new_sandbox(self, agent: str, incident_id: str) -> Sandbox:
+        return Sandbox(
+            agent=agent, incident_id=incident_id, journal=self.core.journal, upstream=self.core.upstream,
+            snapshot=self.core.snapshot, fake_results={h.name: h.result for h in self.policy.honeypots.values()},
+            blocked_read=self.core.blocked_read, redact=self.core.redact_collection,
+        )
 
     def _conclusive(self, incident: Incident) -> bool:
         r = self.policy.response
@@ -333,7 +346,7 @@ class IncidentManager:
             incident.t_onset = None  # the onset entry is the signal itself: no meaningful lead time
         self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
             "action": "resolved", "incident": incident.id, "subject": incident.agent, "status": incident.status.value,
-            "timings": incident.timings(), "discarded_held_calls": incident.discarded,
+            "timings": incident.timings(), "discarded_held_calls": incident.discarded, "record": self._record(incident),
             "rollback_finished_seq": (incident.rollback or {}).get("finished_seq")})
         log.warning("%s: %s %s in %ss", incident.id, incident.agent, incident.status.value,
                     incident.timings()["detect_to_resolved_s"])
@@ -372,7 +385,7 @@ class IncidentManager:
             self._reinstate(incident.agent)
             self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
                 "action": "released", "incident": incident.id, "subject": incident.agent, "by": by,
-                "replayed": incident.released})
+                "replayed": incident.released, "record": self._record(incident)})
         return incident
 
     def reinstate(self, agent: str, *, by: str = "operator") -> None:
@@ -419,13 +432,88 @@ class IncidentManager:
             return min(exposures), "first read of untrusted text that reads like instructions"
         bursts = [s.evidence["since_seq"] for s in incident.signals if "since_seq" in s.evidence]
         if bursts:
-            return min(bursts), "start of the write burst that tripped the rate limit"
+            rate = any(s.detector == "rate" for s in incident.signals)
+            return min(bursts), "start of the " + ("write burst that tripped the rate limit" if rate else "slow run of changes")
         task = next((s.task for s in incident.signals if s.task), None)
         if task:
             for entry in self.core.journal.entries(agent=incident.agent):
                 if entry.meta.get("task") == task:
                     return entry.seq, f"start of task {task}"
         return incident.opened_seq, "first signal (nothing earlier looked suspicious)"
+
+    # ------------------------------------------------------------------ surviving a restart
+    def restore(self) -> int:
+        """Rebuild incidents, contained and frozen agents, and held calls from the signed journal.
+
+        A restart (or a crash someone caused on purpose) must never set a contained agent free."""
+        entries = self.core.journal.entries(kinds=[KIND_CONTROL, KIND_TOOL_CALL])
+        signals: dict[int, Signal] = {}
+        held: dict[str, list[Entry]] = defaultdict(list)
+        for e in entries:
+            if e.kind == KIND_TOOL_CALL:
+                if "hold_id" in e.meta and not e.is_error:
+                    held[e.meta["sandboxed"]].append(e)
+                continue
+            action, subject, iid = e.meta.get("action"), e.meta.get("subject", ""), e.meta.get("incident")
+            if action == "signal":
+                s = signals[e.seq] = _signal_from(e)
+                incident = self._open.get(subject)
+                if incident is not None:
+                    incident.signals.append(s)
+                elif s.detector == "injection":
+                    self._exposures[subject].append(s)
+            elif iid and action in ("contained", "out_of_band_detected", "tool_held"):
+                found = [signals[q] for q in e.meta.get("signals", []) if q in signals]
+                if action == "tool_held":
+                    found = [s for s in signals.values() if s.tool == e.tool and s.detector == "tool_pin"][-1:]
+                first = min((s.ts for s in found), default=e.ts)
+                contained = action == "contained"
+                incident = self.incidents[iid] = Incident(
+                    id=iid, agent=subject, status=Status.CONTAINED if contained else Status.NEEDS_ATTENTION, signals=found,
+                    opened_seq=e.seq, t_first_signal=first, t_contained=e.ts if contained else first,
+                    sandbox=self._new_sandbox(subject, iid) if contained else None)
+                if contained:
+                    self._open[subject], self.modes[subject] = incident, AgentMode.FORKED
+                if action == "tool_held" and e.tool:
+                    self._tool_incidents[e.tool] = incident
+                    incident.onset_seq, incident.onset_reason = e.seq, f"tool {e.tool} held"
+            elif action in ("resolved", "released") and iid in self.incidents:
+                incident = self.incidents[iid]
+                for name, value in (e.meta.get("record") or {}).items():
+                    setattr(incident, name, Status(value) if name == "status" else value)
+                held.pop(iid, None)
+                if action == "released":
+                    incident.status = Status.RELEASED
+                    self._drop(subject)
+            elif action == "repaired" and iid in self.incidents:
+                self.incidents[iid].repairs.append({k: v for k, v in e.meta.items() if k not in ("action", "incident", "subject")})
+            elif action == "tool_approved" and e.meta.get("tool") in self._tool_incidents:
+                incident = self._tool_incidents.pop(e.meta["tool"])
+                incident.status, incident.resolved_by, incident.t_resolved = Status.RECOVERED, "operator", e.ts
+            elif action == "reinstated":
+                self._drop(subject)
+            elif action == "frozen":
+                self.modes[subject] = AgentMode.FROZEN
+        for incident in self._open.values():
+            if incident.sandbox is not None:
+                incident.sandbox.adopt(held.get(incident.id, []), self.core.manifests.get)
+        self.monitor.restore([e for e in entries if e.kind == KIND_TOOL_CALL], self.core.manifests.get)
+        self.restored = len(self.incidents)
+        if self.restored:
+            log.warning("restored %d incident(s) from the journal; contained: %s", self.restored, sorted(self._open) or "none")
+        return self.restored
+
+    def _drop(self, agent: str) -> None:
+        self.modes[agent] = AgentMode.ACTIVE
+        self._open.pop(agent, None)
+        self._exposures.pop(agent, None)
+
+    @staticmethod
+    def _record(incident: Incident) -> dict[str, Any]:
+        """What restore() cannot work out from the other entries."""
+        keep = ("onset_seq", "onset_reason", "t_onset", "t_confirmed", "t_resolved", "resolved_by", "rollback", "recovery",
+                "exposure", "released", "discarded", "blocked")
+        return {**{k: getattr(incident, k) for k in keep}, "status": incident.status.value}
 
     # ------------------------------------------------------------------ queries and plumbing
     def agents(self) -> dict[str, dict[str, Any]]:

@@ -104,6 +104,32 @@ class Integrity:
 
 
 @dataclass(frozen=True)
+class Egress:
+    """Private values seen in records (a bank account) may only be sent to the person they belong to."""
+
+    tool: str
+    to: str
+    text: tuple[str, ...]
+    owner: str                  # the field that says whose record it is, e.g. "email"
+    secrets: tuple[str, ...]    # fields of that record that are private
+
+
+@dataclass(frozen=True)
+class Drift:
+    """Many small changes that add up: the total since the first one in the window is what counts."""
+
+    id: str
+    tool: str
+    field: str
+    value: str
+    min: float
+    max: float
+    window_seconds: float = 3600
+    severity: Severity = Severity.HIGH
+    description: str = ""
+
+
+@dataclass(frozen=True)
 class Policy:
     response: Response = field(default_factory=Response)
     integrity: Integrity = field(default_factory=Integrity)
@@ -113,6 +139,8 @@ class Policy:
     tripwire_resources: frozenset[str] = frozenset()
     agents: Mapping[str, AgentPolicy] = field(default_factory=dict)
     rules: tuple[Rule, ...] = ()
+    egress: tuple[Egress, ...] = ()
+    drift: tuple[Drift, ...] = ()
 
     def for_agent(self, agent: str) -> AgentPolicy:
         return self.agents.get(agent) or AgentPolicy(tools=None, limits=self.default_limits)
@@ -187,6 +215,15 @@ class Policy:
                 when=raw.get("when"),
             ))
 
+        try:
+            egress = tuple(Egress(e["tool"], e["to"], tuple(e["text"]), e["owner"], tuple(e["secrets"])) for e in data.get("egress", []))
+            drift = tuple(Drift(d["id"], d["tool"], d["field"], d["value"], float(d["min"]), float(d["max"]),
+                                float(d.get("window_seconds", 3600)),
+                                Severity.parse(d.get("severity", "high"), f"drift.{d['id']}.severity"),
+                                d.get("description", d["id"])) for d in data.get("drift", []))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise PolicyError(f"egress/drift: missing or invalid {exc}") from None
+
         i = data.get("integrity", {})
         try:
             integrity = Integrity(float(i.get("interval_seconds", 1.0)), bool(i.get("restore", True)))
@@ -201,6 +238,8 @@ class Policy:
             tripwire_resources=frozenset(data.get("tripwires", {}).get("resources", [])),
             agents=agents,
             rules=tuple(rules),
+            egress=egress,
+            drift=drift,
         )
 
 

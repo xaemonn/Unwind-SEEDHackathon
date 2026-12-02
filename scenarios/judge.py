@@ -72,7 +72,7 @@ class Limits:
         self.calls: deque[float] = deque()
         self.tasks: deque[float] = deque()
         self.last_reset = float("-inf")
-        self.replies: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
+        self.replies: OrderedDict[str, tuple[str, asyncio.Task[dict[str, Any]]]] = OrderedDict()
 
     @staticmethod
     def _spend(window: deque[float], now: float, span: float, limit: int) -> bool:
@@ -98,16 +98,16 @@ class Limits:
             raise ToolError(f"The demo was reset {RESET_COOLDOWN - wait:.0f}s ago. Try again in {wait:.0f}s.")
         self.last_reset = self.clock()
 
-    def replay(self, key: str, request: str) -> dict[str, Any] | None:
+    def earlier(self, key: str, request: str) -> asyncio.Task[dict[str, Any]] | None:
         if key not in self.replies:
             return None
-        seen, reply = self.replies[key]
+        seen, work = self.replies[key]
         if seen != request:
             raise ToolError(f"idempotency_key {key!r} was already used for a different action. Use a new key.")
-        return {**reply, "replayed": True}
+        return work
 
-    def remember(self, key: str, request: str, reply: dict[str, Any]) -> None:
-        self.replies[key] = (request, reply)
+    def remember(self, key: str, request: str, work: asyncio.Task[dict[str, Any]]) -> None:
+        self.replies[key] = (request, work)
         while len(self.replies) > MAX_IDEMPOTENCY_KEYS:
             self.replies.popitem(last=False)
 
@@ -322,13 +322,17 @@ def create_server(system: System) -> FastMCP:
         if idempotency_key is not None:
             if not 1 <= len(idempotency_key) <= 128:
                 raise ToolError("idempotency_key must be 1 to 128 characters.")
-            if (earlier := system.limits.replay(idempotency_key, request)) is not None:
-                return earlier
+            if (earlier := system.limits.earlier(idempotency_key, request)) is not None:
+                return {**await asyncio.shield(earlier), "replayed": True}
         await known(agent)
-        reply = await system.act(agent, action, arguments)
-        if idempotency_key is not None:
-            system.limits.remember(idempotency_key, request, reply)
-        return reply
+        if idempotency_key is None:
+            return await system.act(agent, action, arguments)
+        if (earlier := system.limits.earlier(idempotency_key, request)) is not None:  # arrived while we checked the agent
+            return {**await asyncio.shield(earlier), "replayed": True}
+        # Remembered before it finishes, and not cancelled by our own timeout: a retry joins it instead of acting twice.
+        work = asyncio.create_task(system.act(agent, action, arguments))
+        system.limits.remember(idempotency_key, request, work)
+        return await asyncio.shield(work)
 
     @tool(change())
     async def simulate_attack(kind: str) -> dict[str, Any]:

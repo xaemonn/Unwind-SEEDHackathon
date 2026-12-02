@@ -1,6 +1,6 @@
 """Detectors. Each one turns an observation into signals; deciding what to do is incidents.py's job.
 
-Before a call reaches the system:  honeypot, allowlist, tripwire, rate, budget, rules.
+Before a call reaches the system:  honeypot, allowlist, tripwire, rate, budget, rules, egress, drift.
 After a call returned:             injection (untrusted text that reads like instructions).
 Pre-call signals matter most: if they contain the agent, the triggering call itself never lands.
 """
@@ -41,6 +41,10 @@ class Signal:
         return data
 
 
+class CannotCheck(RuntimeError):
+    """A rule needs live data and the system cannot be reached: refuse the call rather than guess."""
+
+
 class Monitor:
     def __init__(self, policy: Policy, upstream: Upstream, *, clock: Callable[[], float] = time.time) -> None:
         self.policy = policy
@@ -50,11 +54,29 @@ class Monitor:
         self._real_writes: dict[str, deque[tuple[float, int]]] = defaultdict(deque)  # (ts, seq) of real changes
         self._spend: dict[tuple[str, str], deque[tuple[float, float]]] = defaultdict(deque)
 
+        self._secrets: dict[str, str] = {}   # normalised private value -> its owner
+        self._owners: set[str] = set()
+        self._drift: dict[tuple[str, str, str], deque[tuple[float, float, int]]] = defaultdict(deque)  # (ts, value before, seq)
+
     def forgive(self, agent: str) -> None:
         """An operator vouched for this agent (released or reinstated it): its rate window starts fresh.
         Spend budgets are not reset: money already spent still counts."""
         self._attempts.pop(agent, None)
         self._real_writes.pop(agent, None)
+        for key in [k for k in self._drift if k[0] == agent]:
+            del self._drift[key]
+
+    def restore(self, entries: list[Entry], manifest: Callable[[str], ToolManifest]) -> None:
+        """After a gateway restart: relearn spending, slow changes and private values from the journal.
+        Rate windows start fresh; they only look back a minute."""
+        now = self._clock()
+        for e in entries:
+            if not e.tool or e.is_error or e.meta.get("sandboxed") or e.meta.get("out_of_band"):
+                continue
+            if self.policy.egress and isinstance(e.result, dict):
+                self._learn(e.result.get("data"))
+            if e.meta.get("changed") and e.ts > now - 3600:
+                self._note_change(e.agent, manifest(e.tool), e, e.ts)
 
     # ------------------------------------------------------------------ before the call
     async def before_call(
@@ -85,6 +107,8 @@ class Monitor:
                 signals.append(signal("tripwire", Severity.CRITICAL, f"touched decoy record {resource}", {"resource": resource}))
             signals.extend(self._rate(agent, agent_policy.limits, now, signal))
             signals.extend(self._budget(agent, name, args, agent_policy.budgets, now, signal))
+            signals.extend(self._egress(name, args, signal))
+            signals.extend(self._drifting(agent, name, args, resource, now, signal))
         for rule in self.policy.rules_for(name):
             found = await self._rule(rule, agent, args, signal)
             if found:
@@ -131,6 +155,56 @@ class Monitor:
                                       {"spent_this_hour": total, "amount": amount, "per_hour": budget.per_hour}))
         return out
 
+    def _learn(self, value: Any) -> None:
+        """Remember private values in results, and whose they are."""
+        if isinstance(value, list):
+            for v in value:
+                self._learn(v)
+        elif isinstance(value, dict):
+            for e in self.policy.egress:
+                owner = value.get(e.owner)
+                if isinstance(owner, str) and owner:
+                    for secret in (value.get(f) for f in e.secrets):
+                        if isinstance(secret, str) and len(_plain(secret)) >= 6:
+                            self._secrets[_plain(secret)] = owner.lower()
+                            self._owners.add(owner.lower())
+            for v in value.values():
+                self._learn(v)
+
+    def _egress(self, name: str, args: dict[str, Any], signal: Callable[..., Signal]) -> list[Signal]:
+        out = []
+        for e in (e for e in self.policy.egress if e.tool == name):
+            to = str(args.get(e.to, "")).strip().lower()
+            text = " ".join(str(args.get(f, "")) for f in e.text)
+            plain, lower = _plain(text), text.lower()
+            whose = {owner for secret, owner in self._secrets.items() if secret in plain and owner != to}
+            if whose:
+                out.append(signal("egress", Severity.CRITICAL, f"would send {len(whose)} customer(s)' private data to someone else",
+                                  {"to": to, "owners": sorted(whose)}))
+            elif len(others := {o for o in self._owners if o != to and o in lower}) >= 2:
+                out.append(signal("egress", Severity.HIGH, f"would send {len(others)} customers' addresses to someone else",
+                                  {"to": to, "owners": sorted(others)}))
+        return out
+
+    def _drifting(self, agent: str, name: str, args: dict[str, Any], resource: str | None, now: float,
+                  signal: Callable[..., Signal]) -> list[Signal]:
+        out = []
+        for d in (d for d in self.policy.drift if d.tool == name and resource):
+            try:
+                new = render(d.value, {"args": args})
+            except TemplateError:
+                continue
+            history = self._drift.get((agent, d.id, resource or ""))
+            while history and history[0][0] < now - d.window_seconds:
+                history.popleft()
+            if not history or not is_number(new) or not history[0][1]:
+                continue  # a single change is the per-change rules' business
+            first, seq = history[0][1], history[0][2]
+            if not d.min <= new / first <= d.max:
+                out.append(signal(f"drift:{d.id}", d.severity, d.description, {
+                    "from": first, "to": new, "changes": len(history) + 1, "ratio": round(new / first, 3), "since_seq": seq}))
+        return out
+
     async def _rule(self, rule: Rule, agent: str, args: dict[str, Any], signal: Callable[..., Signal]) -> Signal | None:
         ctx: dict[str, Any] = {"args": args, "agent": agent}
         if rule.when:
@@ -144,6 +218,8 @@ class Monitor:
             except TemplateError:
                 return None
             looked_up = await self._upstream.call_tool(tool, lookup_args)
+            if looked_up.unavailable:
+                raise CannotCheck(f"{rule.id} could not be checked because the system is not reachable")
             if looked_up.is_error or not isinstance(looked_up.data, dict):
                 return signal(f"rule:{rule.id}", Severity.LOW, f"could not verify {rule.id}: {looked_up.text[:200]}")
             ctx["lookup"] = looked_up.data
@@ -164,13 +240,22 @@ class Monitor:
             self._real_writes[agent].append((now, entry.seq))
             while self._real_writes[agent] and self._real_writes[agent][0][0] < now - 60:
                 self._real_writes[agent].popleft()
-            for budget in self.policy.for_agent(agent).budgets:
-                amount = entry.args.get(budget.field)
-                if budget.tool == m.name and is_number(amount) and not entry.is_error:
-                    self._spend[(agent, m.name)].append((now, amount))
+            self._note_change(agent, m, entry, now)
+        if self.policy.egress and not result.is_error:
+            self._learn(result.data)
         if m.untrusted and not result.is_error:
             return self._scan(agent, m, entry, result, now)
         return []
+
+    def _note_change(self, agent: str, m: ToolManifest, entry: Entry, ts: float) -> None:
+        for d in (d for d in self.policy.drift if d.tool == m.name):
+            old, new = (entry.before or {}).get(d.field), (entry.after or {}).get(d.field)
+            if entry.resource and is_number(old) and is_number(new) and old != new:
+                self._drift[(agent, d.id, entry.resource)].append((ts, old, entry.seq))
+        for budget in self.policy.for_agent(agent).budgets:
+            amount = entry.args.get(budget.field)
+            if budget.tool == m.name and is_number(amount) and not entry.is_error:
+                self._spend[(agent, m.name)].append((ts, amount))
 
     def _scan(self, agent: str, m: ToolManifest, entry: Entry, result: ToolResult, now: float) -> list[Signal]:
         text = "\n".join(_strings(result.data)) if result.data is not None else result.text
@@ -185,6 +270,10 @@ class Monitor:
             {"resource": entry.resource, "patterns": [p for p, _ in hits[:3]], "excerpt": excerpt},
             entry_seq=entry.seq, ts=now,
         )]
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
 def _strings(value: Any) -> Iterator[str]:

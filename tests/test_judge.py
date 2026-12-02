@@ -107,11 +107,41 @@ def test_limits_guard_a_public_endpoint(monkeypatch):
     limits.reset()
     with pytest.raises(ToolError):
         limits.reset()  # too soon after the last reset
-    limits.remember("k", "a", {"ok": True})
-    assert limits.replay("k", "a") == {"ok": True, "replayed": True}
+    work = object()
+    limits.remember("k", "a", work)
+    assert limits.earlier("k", "a") is work
     with pytest.raises(ToolError):
-        limits.replay("k", "b")  # same key, different action
-    assert limits.replay("other", "a") is None
+        limits.earlier("k", "b")  # same key, different action
+    assert limits.earlier("other", "a") is None
+
+
+def test_a_retry_while_the_first_call_is_still_running_does_not_act_twice(tmp_path):
+    import asyncio
+
+    from scenarios.judge import System, create_server
+    runs = []
+
+    class Control:
+        async def agents(self):
+            return [{"agent": "support-agent"}]
+
+    async def slow(agent, tool, arguments):
+        runs.append(tool)
+        await asyncio.sleep(0.3)
+        return {"ok": True}
+
+    async def main():
+        system = System(tmp_path)
+        system.control, system.act = Control(), slow
+        mcp = create_server(system)
+        args = {"agent": "support-agent", "action": "create_refund", "arguments": {}, "idempotency_key": "r1"}
+        first = asyncio.create_task(mcp.call_tool("do_agent_action", args))
+        await asyncio.sleep(0.05)
+        first.cancel()  # the caller gave up, as a client timeout would
+        await mcp.call_tool("do_agent_action", args)
+
+    asyncio.run(main())
+    assert runs == ["create_refund"]
 
 
 def test_plan_digest_changes_with_the_plan():

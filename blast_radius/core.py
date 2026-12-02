@@ -171,7 +171,7 @@ class GatewayCore:
             return SnapshotResult(ok=False, error=str(exc))
         result = await self.upstream.call_tool(tool, snap_args)
         if result.is_error:
-            if snapshot.absent_on_error:
+            if snapshot.absent_on_error and not result.unavailable:  # an outage is not a deleted record
                 return SnapshotResult(ok=True, record=None)
             return SnapshotResult(ok=False, error=result.text)
         if not isinstance(result.data, dict):
