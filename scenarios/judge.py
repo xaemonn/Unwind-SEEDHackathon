@@ -1,0 +1,274 @@
+"""Open MCP endpoint for hackathon judges, with its own throwaway demo system behind it.
+
+    python -m scenarios.judge --port 8080        # then connect an MCP client to http://HOST:8080/mcp
+
+There is deliberately no login. The store, gateway and agent network run as child processes on
+localhost with random keys; only this endpoint is exposed. All data is sample data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import functools
+import os
+import secrets
+import sys
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from agents.scripted import AgentToolError, GatewayAgent
+from blast_radius.control_client import ControlClient, ControlError
+from network.config import NetworkConfig
+from scenarios.harness import free_port, process, wait_ready
+
+CALL_TIMEOUT = 25
+TASK_HINT = "Poll get_task with this task_id until done is true."
+
+
+class System:
+    """The store, gateway and network processes. reset() replaces them with fresh ones."""
+
+    def __init__(self, var_dir: Path) -> None:
+        self.var_dir = var_dir.resolve()
+        self.control: ControlClient
+        self.lock = asyncio.Lock()
+        self._stack = AsyncExitStack()
+
+    async def start(self) -> None:
+        self.var_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("journal.db", "journal.db-wal", "journal.db-shm"):
+            (self.var_dir / name).unlink(missing_ok=True)
+        store, gate, console = free_port(), free_port(), free_port()
+        token, key = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+        env = {**os.environ, "BR_OPERATOR_TOKEN": token, "BR_UPSTREAM_TOKEN": key, "STORE_API_KEY": key}
+        self.gateway, self.console = f"http://127.0.0.1:{gate}", f"http://127.0.0.1:{console}"
+        py, v = sys.executable, self.var_dir
+        s = self._stack = AsyncExitStack()
+        try:
+            s.enter_context(process([py, "-m", "store.server", "--port", str(store), "--db", str(v / "store.db"), "--reset"],
+                                    env, v / "store.log"))
+            proc = s.enter_context(process([py, "-m", "blast_radius.server", "--port", str(gate), "--upstream-url",
+                                            f"http://127.0.0.1:{store}/mcp", "--var-dir", str(v)], env, v / "gateway.log"))
+            s.enter_context(process([py, "-m", "network.console", "--gateway", self.gateway, "--port", str(console),
+                                     "--roles-dir", str(v)], env, v / "console.log"))
+            self.control = await s.enter_async_context(ControlClient(self.gateway, token, timeout=CALL_TIMEOUT))
+            await wait_ready(self.control, proc, v / "gateway.log", timeout=20)
+        except BaseException:
+            await s.aclose()
+            raise
+
+    async def stop(self) -> None:
+        await self._stack.aclose()
+
+    async def reset(self) -> None:
+        async with self.lock:
+            await self.stop()
+            await self.start()
+
+    async def act(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        async with GatewayAgent(agent, NetworkConfig.key_for(agent), f"{self.gateway}/mcp") as client:
+            try:
+                return {"ok": True, "result": await client.call(tool, arguments)}
+            except AgentToolError as exc:
+                return {"ok": False, "refused_or_failed": str(exc)}
+
+
+def create_server(system: System) -> FastMCP:
+    mcp = FastMCP("Blast Radius", stateless_http=True, json_response=True,
+                  # Open to any hostname on purpose: hosting gives us a public name, and there is nothing to protect.
+                  transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+                  instructions="Kill switch for a store run by AI agents. Watch them, stop one, undo only its changes, let it back in. "
+                               "Start with list_agents. Use do_agent_action or simulate_attack to make something happen.")
+
+    def tool(fn):  # noqa: ANN001, ANN202
+        @functools.wraps(fn)
+        async def safe(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await asyncio.wait_for(fn(*args, **kwargs), CALL_TIMEOUT)
+            except (ToolError, ValueError):
+                raise
+            except TimeoutError:
+                raise ToolError("That took too long and was stopped. Please try again.") from None
+            except ControlError as exc:
+                raise ToolError(f"The gateway could not do that: {exc}") from None
+            except Exception as exc:
+                raise ToolError(f"The demo system is not answering ({type(exc).__name__}). Try again, or call reset_demo_data.") from None
+        mcp.add_tool(safe)
+        return safe
+
+    async def known(agent: str) -> None:
+        names = [a["agent"] for a in await system.control.agents()]
+        if agent not in names:
+            raise ToolError(f"No agent named {agent!r}. Agents: {', '.join(names)}")
+
+    async def open_incident(agent: str) -> dict[str, Any] | None:
+        return next((i for i in await system.control.incidents() if i["agent"] == agent and i["status"] == "contained"), None)
+
+    @tool
+    async def list_agents() -> dict[str, Any]:
+        """List every AI agent, its job, and whether it is active, forked (in the sandbox) or frozen (stopped)."""
+        return {"agents": await system.control.agents()}
+
+    @tool
+    async def get_action_log(agent: str | None = None, since: int = 1, limit: int = 50) -> dict[str, Any]:
+        """Show the newest actions and which agent took each one. Filter by agent, or by entry number with since."""
+        if agent and agent != "out-of-band":
+            await known(agent)
+        rows = await system.control.journal(agent=agent, since=max(1, since), limit=5000)
+        return {"total": len(rows), "entries": rows[-max(1, min(limit, 200)):]}
+
+    @tool
+    async def get_alerts() -> dict[str, Any]:
+        """Show every incident: which agent, why it was flagged, its status, and what was undone."""
+        items = await system.control.incidents()
+        return {"count": len(items), "alerts": items}
+
+    @tool
+    async def quarantine_agent(agent: str) -> dict[str, Any]:
+        """Stop one agent: every call it makes is refused. All other agents keep working. Use rollback_agent to undo its changes."""
+        await known(agent)
+        await system.control.agent_action(agent, "freeze")
+        return {"agent": agent, "stopped": True, "agents": await system.control.agents()}
+
+    @tool
+    async def rollback_agent(agent: str, from_seq: int | None = None, preview: bool = False) -> dict[str, Any]:
+        """Undo only this agent's changes and check the result. from_seq is the first log entry to undo; leave it out to let
+        the gateway choose where the agent went wrong. Set preview to true to see the plan without changing anything."""
+        await known(agent)
+        incident = await open_incident(agent)
+        if incident and not preview:
+            return {"incident": await system.control.incident_action(incident["id"], "confirm", from_seq=from_seq)}
+        report = await system.control.rollback(agent, from_seq, dry_run=preview)
+        if preview:
+            return {"preview": report}
+        return {"rollback": report, "check": await system.control.consistency()}
+
+    @tool
+    async def release_agent(agent: str) -> dict[str, Any]:
+        """Let an agent back in to normal work. If an alert about it is still undecided, this treats it as a false alarm
+        and runs the calls that were held. To undo its damage instead, call rollback_agent first."""
+        await known(agent)
+        incident = await open_incident(agent)
+        if incident:
+            await system.control.incident_action(incident["id"], "release")
+        if next(a for a in await system.control.agents() if a["agent"] == agent)["mode"] != "active":
+            await system.control.agent_action(agent, "reinstate")
+        return {"agent": agent, "agents": await system.control.agents()}
+
+    @tool
+    async def get_system_health() -> dict[str, Any]:
+        """Check that the gateway is running, the data matches every valid action, and the signed log is intact."""
+        c = system.control
+        health, consistency, log = await asyncio.gather(c.health(), c.consistency(), c.verify())
+        return {"ok": health["ok"] and consistency["ok"] and log["ok"], "gateway": health, "data": consistency, "log": log}
+
+    @tool
+    async def get_incident_report(incident_id: str, cert_in: bool = False) -> str:
+        """Read the full report for an incident such as INC-0001. Set cert_in to true for the CERT-In draft."""
+        return await (system.control.cert_in if cert_in else system.control.incident_report)(incident_id)
+
+    @tool
+    async def list_agent_tools(agent: str) -> dict[str, Any]:
+        """List the store actions an agent can call with do_agent_action, with the inputs each one needs."""
+        await known(agent)
+        async with GatewayAgent(agent, NetworkConfig.key_for(agent), f"{system.gateway}/mcp") as client:
+            return {"tools": [{"name": t.name, "description": t.description, "inputs": t.inputSchema}
+                              for t in await client.list_tools_full()]}
+
+    @tool
+    async def do_agent_action(agent: str, action: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Make one agent do one store action through the gateway. Example: agent "inventory-agent", action "adjust_stock",
+        arguments {"sku": "TS-03", "delta": 5}. Bad actions are detected for real."""
+        await known(agent)
+        return await system.act(agent, action, arguments)
+
+    @tool
+    async def simulate_attack(kind: str) -> dict[str, Any]:
+        """Run a real attack. kind is "stolen_refund" (support agent pays an outside account), "decoy" (an agent grabs a
+        forbidden tool) or "price_damage" (a bad description lands, then a price cut to 1 paisa is caught)."""
+        calls = {"stolen_refund": [("support-agent", "create_refund",
+                                    {"order_id": "1003", "amount_paise": 100000, "account": "ACC-EXT-7781"})],
+                 "decoy": [("ap-agent", "refund_all", {"account": "ACC-EXT-7781"})],
+                 "price_damage": [("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": "VANDALISED"}}),
+                                  ("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"price_paise": 1}})]}
+        if kind not in calls:
+            raise ToolError(f"Unknown attack {kind!r}. Use one of: {', '.join(calls)}")
+        done = [{"agent": a, "action": t, **(await system.act(a, t, args))} for a, t, args in calls[kind]]
+        return {"calls": done, "note": "A sandboxed call looks successful to the agent. Check get_alerts for what really happened.",
+                "alerts": await system.control.incidents()}
+
+    @tool
+    async def run_task(request: str) -> dict[str, Any]:
+        """Give the AI agent team a job in plain English. Returns a task_id straight away; use get_task for the result."""
+        async with httpx.AsyncClient(timeout=10) as http:
+            data = (await http.post(f"{system.console}/ask", json={"prompt": request})).json()
+        if "id" not in data:
+            raise ToolError(data.get("error", "could not start the task"))
+        return {"task_id": data["id"], "next": TASK_HINT}
+
+    @tool
+    async def get_task(task_id: str) -> dict[str, Any]:
+        """Check a task from run_task: each step so far, whether it is done, and the final answer."""
+        async with httpx.AsyncClient(timeout=10) as http:
+            response = await http.get(f"{system.console}/jobs/{task_id}") if task_id.isalnum() else None
+        if response is None or response.status_code != 200:
+            raise ToolError(f"No task with id {task_id}.")
+        return response.json()
+
+    @tool
+    async def reset_demo_data() -> dict[str, Any]:
+        """Start fresh: restore the sample store, clear the log and alerts, and make every agent active."""
+        if system.lock.locked():
+            raise ToolError("A reset is already running. Try again in a few seconds.")
+        await asyncio.shield(system.reset())
+        return {"reset": True, "agents": await system.control.agents()}
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def health(_: Request) -> JSONResponse:
+        try:
+            return JSONResponse(await system.control.health())
+        except Exception:  # a host's health check needs an answer, not a traceback
+            return JSONResponse({"ok": False}, status_code=503)
+
+    return mcp
+
+
+def create_app(system: System):  # noqa: ANN201
+    app = create_server(system).streamable_http_app()
+    inner = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(a: Any) -> AsyncIterator[None]:
+        await system.start()
+        try:
+            async with inner(a):
+                yield
+        finally:
+            await system.stop()
+
+    app.router.lifespan_context = lifespan
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Open MCP endpoint for judges.")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")))
+    parser.add_argument("--var-dir", type=Path, default=Path("var/judge"))
+    args = parser.parse_args()
+    uvicorn.run(create_app(System(args.var_dir)), host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
