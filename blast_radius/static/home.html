@@ -1,136 +1,19 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Blast Radius: the kill switch for AI agents</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..600;1,6..72,300..600&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/home.css">
-</head>
-<body>
-<nav id="nav"><div class="wrap">
-  <a class="logo" href="#top">blast radius<span>.</span></a>
-  <div class="links"><a href="#what">Product</a><a href="#demo">Live demo</a><a href="#threats">Threat model</a><a href="#how">How it works</a><a href="#features">Features</a><a href="#compare">Compare</a></div>
-  <div class="spacer"></div>
-  <div class="status" id="status"><span class="dot" id="dot"></span><span id="statusText">checking gateway</span></div>
-  <a class="btn small primary" href="/dashboard" id="navDash">Open dashboard</a>
-</div></nav>
-
-<header class="hero" id="top"><div class="wrap">
-  <div class="glow"></div>
-  <div class="eyebrow">AI agent security &middot; open source</div>
-  <h1>When an AI agent goes rogue, <em>undo only what it broke.</em></h1>
-  <p class="lead">Blast Radius sits between your AI agents and your systems. It notices the moment one of them misbehaves, isolates it without stopping the others, and rolls back exactly its damage, with a signed receipt for every step.</p>
-  <div class="cta" id="heroCta">
-    <a class="btn primary" href="#demo">See it stop an attack</a>
-    <a class="btn" href="/dashboard">Operator dashboard</a>
-    <a class="btn ghost" href="http://127.0.0.1:8702/" target="_blank">Talk to the agents</a>
-  </div>
-  <div class="ticker" id="numbers">
-    <div><b data-count="0.03" data-suffix=" s">0</b><span>from detection to containment of a hijacked agent, on real LLMs</span></div>
-    <div><b data-count="7" data-suffix=" / 7">0</b><span>red-team fault drills passed over real connections</span></div>
-    <div><b data-count="0" data-suffix="">0</b><span>healthy agent writes lost across every drill</span></div>
-    <div><b data-count="69" data-suffix="">0</b><span>automated tests, no paid APIs needed</span></div>
-  </div>
-</div></header>
-
-<section id="what"><div class="wrap two">
-  <div>
-    <div class="eyebrow">The problem, in plain words</div>
-    <h2>AI agents now <em>act</em>, not just talk.</h2>
-  </div>
-  <div class="prose">
-    <p>Companies are handing AI agents real power: issuing refunds, changing prices, editing records. One poisoned document or one tampered instruction, and an agent can quietly do damage at machine speed.</p>
-    <p>Today the options are bad. <b>Pull the plug</b> and every agent stops. <b>Restore a backup</b> and you lose a day of good work. And nobody can say exactly <b>which agent changed what</b>.</p>
-    <p class="punch">Blast Radius answers three questions in seconds: <span>What changed?</span> <span>Which agent did it?</span> <span>How do we undo it without losing everything else?</span></p>
-  </div>
-</div></section>
-
-<section id="demo"><div class="wrap">
-  <div class="eyebrow">Interactive demo</div>
-  <h2>Pick an attack. <em>Watch the gateway.</em></h2>
-  <p class="sub">A faithful simulation of what the real system does. Five AI agents run an online store; every call they make passes through Blast Radius in the middle.</p>
-  <div class="sim">
-    <div class="stage" id="stage">
-      <svg class="wires" id="wires"></svg>
-      <div class="gw" id="gw"><div><b>Blast Radius</b><small>gateway</small></div></div>
-      <div class="sandbox" id="sandbox"><b>Sandbox</b><small>held calls never reach the store</small></div>
-    </div>
-    <div class="side">
-      <div class="scenarios" id="scenarios"></div>
-      <div class="clock"><div>detected<b id="cDetect">-</b></div><div>contained<b id="cContain">-</b></div><div>put right<b id="cFixed">-</b></div></div>
-      <div class="log" id="log"><div class="t">Choose an attack above.</div></div>
-    </div>
-  </div>
-</div></section>
-
-<section id="threats"><div class="wrap">
-  <div class="eyebrow">For security people</div>
-  <h2>Mapped to the <em>OWASP Top 10</em> for LLM apps.</h2>
-  <p class="sub">The risks that matter once an LLM can call tools. Pick one to see what Blast Radius does about it, and how to watch it happen.</p>
-  <div class="threats">
-    <div class="tlist" id="tlist"></div>
-    <div class="tdetail" id="tdetail"></div>
-  </div>
-</div></section>
-
-<section id="how"><div class="wrap">
-  <div class="eyebrow">How it works</div>
-  <h2>One gateway. <em>Every call.</em></h2>
-  <p class="sub">Integration is one setting: point the agents' tool and model URLs at Blast Radius and give each agent its own key. The system behind it is never modified.</p>
-  <div class="arch" id="arch">
-    <div class="col"><div class="tag">agents</div><div class="box">pricing</div><div class="box">inventory</div><div class="box">support</div><div class="box">accounts</div><div class="box">fulfilment</div></div>
-    <div class="flow"><span>MCP tools</span><span>LLM calls</span></div>
-    <div class="col core"><div class="tag">blast radius</div>
-      <div class="layer" data-i="0">1 &middot; identify the agent</div><div class="layer" data-i="1">2 &middot; check policy &amp; decoys</div>
-      <div class="layer" data-i="2">3 &middot; snapshot, sign, journal</div><div class="layer" data-i="3">4 &middot; sandbox if suspicious</div>
-      <div class="layer" data-i="4">5 &middot; undo, repair, prove</div></div>
-    <div class="flow"><span>only key</span><span>to the store</span></div>
-    <div class="col"><div class="tag">your systems</div><div class="box tall">store database<br><small>orders &middot; refunds &middot; prices &middot; notes</small></div><div class="box">payments &amp; email</div></div>
-  </div>
-  <p class="layerText" id="layerText">Hover a layer to see what it does.</p>
-</div></section>
-
-<section id="features"><div class="wrap">
-  <div class="eyebrow">What's inside</div>
-  <h2>Every feature, <em>working today.</em></h2>
-  <div class="filters" id="filters"></div>
-  <div class="features" id="featureGrid"></div>
-</div></section>
-
-<section id="compare"><div class="wrap">
-  <div class="eyebrow">Where it stands</div>
-  <h2>Others decide if a call may run. <em>We also undo it.</em></h2>
-  <p class="sub">Agent-security platforms allow or block calls; a November 2026 review of eight of them found none documenting undo. The closest product, Rubrik Agent Rewind, reverts changes after the fact.</p>
-  <div class="table"><table>
-    <thead><tr><th></th><th>Allow / block platforms<small>Palo Alto, Zenity, Cisco, Check Point</small></th><th>Rubrik Agent Rewind</th><th class="us">Blast Radius</th></tr></thead>
-    <tbody id="cmp"></tbody>
-  </table></div>
-</div></section>
-
-<section id="compliance"><div class="wrap two">
-  <div><div class="eyebrow">Compliance-ready</div><h2>Regulators want answers in <em>hours.</em></h2></div>
-  <div class="prose">
-    <p>Breach-notification rules run on the clock: India's CERT-In Directions require a report within <b>6 hours</b> of noticing an incident (with item (xx) covering AI and ML systems), and the EU's NIS2 asks for an early warning within <b>24 hours</b>.</p>
-    <p>Blast Radius timestamps detection to the millisecond and turns every incident into a report where each claim cites a signed journal entry, plus a ready-to-send CERT-In draft with the deadline counting down.</p>
-    <div class="countdown"><span class="muted">a report for an incident noticed now is due in</span><b id="countdown">06:00:00</b></div>
-  </div>
-</div></section>
-
-<section id="launch"><div class="wrap">
-  <div class="eyebrow">Go to the real thing</div>
-  <h2>Where to <em>next?</em></h2>
-  <div class="launch">
-    <a href="/dashboard" id="goDash"><span class="n">01</span><h3>Operator dashboard</h3><p>Live agents and incidents with stopwatches. Confirm, release, read reports, see the blast-radius graph.</p><span class="go">Open &rarr;</span></a>
-    <a href="http://127.0.0.1:8702/" target="_blank" id="goConsole"><span class="n">02</span><h3>Agent console</h3><p>Type a request like a judge would, or run it as the red team with tampered agent instructions.</p><span class="go">Open &rarr;</span></a>
-    <a href="#features" onclick="openFeature('receipts')"><span class="n">03</span><h3>Verify the receipts</h3><p>Every action is in a signed, hash-chained journal anyone can check offline.</p><span class="go">How &rarr;</span></a>
-  </div>
-</div></section>
-
-<footer><div class="wrap"><span>blast radius<b>.</b></span><span>SEED Hackathon 2026 &middot; The Kill Switch</span></div></footer>
-
-<script src="/tour.js"></script>
-<script src="/static/home.js"></script>
-</body>
-</html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Blast Radius: the kill switch for AI agents</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Anton&amp;family=Inter+Tight:ital,wght@0,400..700;1,500&amp;display=swap" rel="stylesheet"><link rel="stylesheet" href="/static/theme.css?v=8"><link rel="stylesheet" href="/static/home.css?v=8"></head><body><script src="/static/loader.js?v=8"></script>
+<nav id="nav"><a class="mark" href="#top" aria-label="Blast Radius, top"><i></i><span>Blast Radius</span></a><a href="#blast">The blast</a><a href="#path">How it works</a><a href="#attacks">Attacks</a><a href="#ask">Features</a><a class="go" href="/dashboard">Dashboard</a><div id="prog"></div></nav>
+<main>
+<header class="hero ch" id="top"><h1><span class="w1">Blast</span><span class="w2">Radius</span></h1>
+<div class="core" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+<div class="tile" data-s=".5" style="left:58%;top:16%;--r:-5deg;--c:var(--yellow)">pricing agent<b>Coat, 10% off</b>kept</div><div class="tile" data-s="1.1" style="left:12%;top:50%;--r:4deg;--c:var(--lilac)">support agent<b>Refund ₹8,999</b>stopped</div><div class="tile" data-s=".8" style="left:min(72%,calc(100% - 180px));top:43%;--r:6deg;--c:#fff0ca">inventory agent<b>+25 cotton tees</b>kept</div>
+<div class="intro"><p>When one AI agent goes rogue, undo only what it broke.</p><a class="btn" href="#blast">See the blast</a></div></header>
+<div class="strip" aria-hidden="true"><div id="strip"></div></div>
+<section class="say ch"><p id="fill">AI agents can now issue refunds, change prices and edit records. One bad instruction can cause real damage. Shut everything down and good work stops. Restore a backup and good work disappears. We remove only the damage.</p><em style="left:14%;top:30%;--r:-6deg">Agents that act</em><em style="right:13%;top:48%;--r:5deg">Damage at machine speed</em><em style="left:30%;bottom:17%;--r:-3deg">Only the damage</em></section>
+<section class="blast ch" id="blast"><div class="pin"><div class="cap"><div><h2 id="bt"></h2><p id="bp"></p><div class="steps" id="steps"><i><b></b></i><i><b></b></i><i><b></b></i><i><b></b></i></div></div><div class="count"><span class="roll" id="roll"></span><span>bad changes live<br>in this illustration</span></div></div><div class="wall" id="wall" role="img" aria-label="A wall of agent actions. The rogue agent's actions are pulled into a sandbox and put right. The others never move."></div></div></section>
+<section class="path ch" id="path"><h2>One gateway.<br>Every action.</h2><div class="route" id="route"><svg viewBox="0 0 1000 1800" preserveAspectRatio="none" aria-hidden="true"><path class="ghost" d="M80 0C80 180 820 90 760 300S120 380 180 650S900 700 800 1000S180 1060 240 1370S780 1400 720 1800"/><path id="line" d="M80 0C80 180 820 90 760 300S120 380 180 650S900 700 800 1000S180 1060 240 1370S780 1400 720 1800"/></svg></div></section>
+<section class="attacks ch" id="attacks"><h2>Six ways it<br>goes wrong</h2><p class="lead">What each attack looks like, and how Blast Radius handles it.</p><div id="stack"></div></section>
+<section class="ask ch" id="ask"><div class="askL"><h2>What it<br>can do</h2><div class="tabs" id="tabs"><button data-t="f">Features</button><button data-t="o">OWASP risks</button><button data-t="c">Comparison</button></div></div><div id="askR"></div></section>
+<section class="clock ch"><h2>Six hours<br>to report it</h2><div class="digits" id="countdown"></div><p>India's CERT-In rules give six hours to report an incident. Blast Radius drafts the report and links every claim to a signed record.</p></section>
+<footer class="ch" id="launch"><div class="end"><div class="endL"><h2>Stop one.<br>Keep the rest.</h2><div class="ctas"><a class="btn" href="/dashboard">Open the dashboard</a><a class="btn line" href="http://127.0.0.1:8702/" target="_blank" rel="noopener">Talk to the agents</a></div></div>
+<nav class="endN" aria-label="Footer"><div><h3>Explore</h3><a href="#blast">The blast</a><a href="#path">How it works</a><a href="#attacks">Six attacks</a><a href="#ask">Features</a></div><div><h3>Project</h3><span>SEED Hackathon 2026</span><span>Theme: The Kill Switch</span><span class="live"><i></i><span id="status">Checking gateway</span></span><a href="#top">Back to top</a></div></nav></div>
+<div class="giant" id="giant" aria-hidden="true"></div></footer>
+</main><div class="pill"><span id="chap">01 / 08</span><a href="/dashboard">Live dashboard</a></div><button id="inv">Invert colour</button><div id="dot" aria-hidden="true"></div><script src="/static/home.js?v=8"></script></body></html>

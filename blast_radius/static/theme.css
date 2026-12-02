@@ -1,0 +1,13 @@
+/* IDEA: a blast, its edge, and the undo. Flat fields, huge condensed type, one red signal. */
+:root{--paper:#fff0ca;--ink:#0e1201;--red:#bc6f45;--blue:#e5cb98;--yellow:#d9a766;--pink:#f7e2b5;--mint:#cfc79b;--lilac:#e5cb98;--danger:#8d3c1b;--link:#6b4a17;--green:#4a5610;--amber:#7a4c0c;--purple:#6b3a22;
+--bg:var(--paper);--panel:#fff8e6;--text:var(--ink);--muted:#5d5636;--line:#dcc99a;--display:"Anton",Impact,sans-serif;--sans:"Inter Tight",system-ui,sans-serif;--mono:ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{background:var(--paper)}body{margin:0;background:var(--paper);color:var(--ink);font:500 17px/1.4 var(--sans);letter-spacing:-.01em}
+html.invert body>*:not(#load){filter:invert(1) hue-rotate(180deg)}html.invert{background:#10110f}
+::selection{background:var(--yellow);color:#000}:focus-visible{outline:3px solid var(--link);outline-offset:3px}
+h1,h2,h3{font-family:var(--display);font-weight:400;text-transform:uppercase;line-height:.95;letter-spacing:-.015em;margin:0;text-wrap:balance}
+a{color:inherit}button{font:inherit}
+#load{position:fixed;inset:0;z-index:30000;background:var(--ink);color:var(--paper);display:grid;place-items:center;overflow:hidden;cursor:pointer;transition:clip-path .9s cubic-bezier(.76,0,.2,1);clip-path:circle(150% at 50% 50%)}
+#load.out{clip-path:circle(0 at 50% 50%)}#load i{position:absolute;width:var(--s);aspect-ratio:1;border-radius:50%;background:var(--c)}#load b{position:relative;font:400 clamp(120px,27vw,440px)/1 var(--display);font-variant-numeric:tabular-nums}
+#load small{position:absolute;bottom:5vh;background:var(--ink);padding:8px 14px;font:600 16px var(--sans);color:var(--paper)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
