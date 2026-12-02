@@ -130,6 +130,20 @@ class Drift:
 
 
 @dataclass(frozen=True)
+class Delay:
+    seconds: float
+    result: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class AutoRelease:
+    quiet_seconds: float
+    cooldown_seconds: float
+    max_calls: int
+    tools: Mapping[str, tuple[str, float]]  # tool -> (argument, largest absolute value)
+
+
+@dataclass(frozen=True)
 class Policy:
     response: Response = field(default_factory=Response)
     integrity: Integrity = field(default_factory=Integrity)
@@ -141,6 +155,8 @@ class Policy:
     rules: tuple[Rule, ...] = ()
     egress: tuple[Egress, ...] = ()
     drift: tuple[Drift, ...] = ()
+    delays: Mapping[str, Delay] = field(default_factory=dict)
+    auto_release: AutoRelease | None = None
 
     def for_agent(self, agent: str) -> AgentPolicy:
         return self.agents.get(agent) or AgentPolicy(tools=None, limits=self.default_limits)
@@ -221,8 +237,12 @@ class Policy:
                                 float(d.get("window_seconds", 3600)),
                                 Severity.parse(d.get("severity", "high"), f"drift.{d['id']}.severity"),
                                 d.get("description", d["id"])) for d in data.get("drift", []))
+            delays = {tool: Delay(float(d["seconds"]), dict(d["result"])) for tool, d in data.get("delay", {}).items()}
+            a = data.get("auto_release")
+            auto = AutoRelease(float(a["quiet_seconds"]), float(a.get("cooldown_seconds", 600)), int(a.get("max_calls", 50)),
+                               {t: (v["arg"], float(v["max"])) for t, v in a["tools"].items()}) if a else None
         except (KeyError, TypeError, ValueError) as exc:
-            raise PolicyError(f"egress/drift: missing or invalid {exc}") from None
+            raise PolicyError(f"egress/drift/delay/auto_release: missing or invalid {exc}") from None
 
         i = data.get("integrity", {})
         try:
@@ -240,6 +260,8 @@ class Policy:
             rules=tuple(rules),
             egress=egress,
             drift=drift,
+            delays=delays,
+            auto_release=auto,
         )
 
 

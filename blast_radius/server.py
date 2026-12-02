@@ -11,9 +11,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hmac
+import io
+import json
 import logging
+import tempfile
 import time
 import tomllib
+import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -212,6 +216,8 @@ def create_app(settings: Settings) -> Starlette:
     async def rollback(request: Request) -> Response:
         agent, from_seq = await target_params(request)
         body = await request.json()
+        if not body.get("dry_run", False):
+            incidents().timers.cancel(agent, from_seq, reason="operator rollback")
         report = await engine().rollback(agent, from_seq, dry_run=bool(body.get("dry_run", False)))
         return JSONResponse(report.to_dict())
 
@@ -267,6 +273,34 @@ def create_app(settings: Settings) -> Starlette:
         text = cert_in_draft(incident, entries, head=journal.head(), key_fingerprint=key_fingerprint(journal.public_key),
                              org=settings.org)
         return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
+
+    @operator_only
+    async def bundle(request: Request) -> Response:
+        """Everything needed to check one incident offline, without trusting this gateway's screens."""
+        iid = request.path_params["incident_id"]
+        try:
+            incident = incidents().get(iid).to_dict()
+        except IncidentError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        report_md, draft = await incident_report(request), await cert_in(request)
+        with tempfile.TemporaryDirectory() as tmp:
+            journal.backup(Path(tmp) / "journal.db")
+            journal_bytes = (Path(tmp) / "journal.db").read_bytes()
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("report.md", report_md.body)
+            z.writestr("cert-in-draft.md", draft.body)
+            z.writestr("incident.json", json.dumps(incident, indent=2, default=str))
+            z.writestr("journal.db", journal_bytes)
+            z.writestr("public_key.pem", public_path(settings.signing_key_path).read_bytes())
+            z.writestr("VERIFY.txt", (
+                f"Evidence for {iid}. Contains the full journal, including customer records agents read: handle it as private.\n\n"
+                "Check every entry's hash and signature:\n"
+                "  python -m blast_radius.cli verify-journal --journal journal.db --public-key public_key.pem\n\n"
+                f"Key fingerprint: {key_fingerprint(journal.public_key)}\n"
+                "Compare the fingerprint with one obtained another way: a forged bundle could carry its own key.\n"))
+        return Response(out.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{iid}-evidence.zip"'})
 
     @operator_only
     async def whatif(request: Request) -> Response:
@@ -415,6 +449,7 @@ def create_app(settings: Settings) -> Starlette:
                 engine_ = RollbackEngine(core_)
                 manager = IncidentManager(core_, engine_, Monitor(policy, upstream), policy)
                 watch_task: asyncio.Task[None] | None = None
+                timer_task: asyncio.Task[None] | None = None
                 manager.restore()
                 if settings.guard:
                     core_.guard = manager
@@ -425,6 +460,7 @@ def create_app(settings: Settings) -> Starlette:
                     core_.pins.pin(await upstream.list_tools())
                     await watcher.baseline()
                     watch_task = asyncio.create_task(watcher.run())
+                    timer_task = asyncio.create_task(manager.timers.run())
                 else:
                     log.warning("guard is OFF: no detection or containment, receipts and manual rollback only")
                 services.update(core=core_, engine=engine_, incidents=manager)
@@ -438,6 +474,8 @@ def create_app(settings: Settings) -> Starlette:
                 finally:
                     if watch_task is not None:
                         watch_task.cancel()
+                    if timer_task is not None:
+                        timer_task.cancel()
                     if "llm" in services:
                         await services["llm"].aclose()
         finally:
@@ -469,6 +507,7 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/incidents/{incident_id}", get_incident),
             Route("/control/incidents/{incident_id}/report", incident_report, methods=["GET"]),
             Route("/control/incidents/{incident_id}/cert-in", cert_in, methods=["GET"]),
+            Route("/control/incidents/{incident_id}/bundle", bundle, methods=["GET"]),
             Route("/control/privileges", privileges),
             Route("/control/tools", list_tool_pins),
             Route("/control/tools/{name}/approve", approve_tool, methods=["POST"]),

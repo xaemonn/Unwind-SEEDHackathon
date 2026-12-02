@@ -107,3 +107,16 @@ max = 1.4
 window_seconds = 3600
 severity = "high"
 description = "Several price changes together moved one product's price too far within an hour."
+
+# An email cannot be unsent, so it waits a few seconds first: containing the agent in that time cancels it.
+[delay.send_email]
+seconds = 15
+result = { email_id = "QUEUED-{hold_id}", status = "queued", to = "{args.to}", sends_in_seconds = "{seconds}" }
+
+# False alarms: an agent contained by the rate limit alone goes back to work by itself, but only when every
+# call in the burst is one of these small, reversible changes. Everything else waits for a person.
+[auto_release]
+quiet_seconds = 8
+cooldown_seconds = 600   # at most once per agent in this time
+max_calls = 40
+tools = { adjust_stock = { arg = "delta", max = 20 } }

@@ -24,6 +24,7 @@ import mcp.types as types
 
 from blast_radius import GATEWAY_AGENT, OUT_OF_BAND
 from blast_radius.core import CallOutcome, GatewayCore
+from blast_radius.delay import Timers
 from blast_radius.journal import KIND_CONTROL, KIND_TOOL_CALL, Entry
 from blast_radius.manifest import ToolManifest
 from blast_radius.monitor import CannotCheck, Monitor, Signal
@@ -138,6 +139,7 @@ class IncidentManager:
         self._tasks: set[asyncio.Task[Any]] = set()
         self.repairer: Repairer | None = None  # set by the server when a model endpoint is available
         self._tool_incidents: dict[str, Incident] = {}
+        self.timers = Timers(self)
         self.restored = 0  # incidents rebuilt from the journal at start-up
         self._forgiven: dict[str, float] = {}  # agent -> when an operator last released or reinstated it
 
@@ -160,7 +162,7 @@ class IncidentManager:
         if incident is not None and incident.sandbox is not None:
             result, entry = await incident.sandbox.call(name, args, m, meta)
             return CallOutcome(result, entry)
-        return None
+        return self.timers.queue(agent, name, args, m, meta)
 
     async def after_call(self, agent: str, m: ToolManifest, outcome: CallOutcome) -> None:
         signals = self.monitor.after_call(agent, m, outcome.entry, outcome.result)
@@ -329,12 +331,14 @@ class IncidentManager:
         try:
             # The incident's own check covers what this agent touched; healthy work elsewhere was never touched.
             scope = {e.resource for e in self.engine.targets(incident.agent, onset) if e.resource}
+            # Everything this agent still had queued is dropped, even from before the onset: an email cannot be unsent.
+            incident.discarded = self.timers.cancel(incident.agent, 1, reason=incident.id)
             report = await self.engine.rollback(incident.agent, onset)
             recovery = await self.engine.verify_recovery(incident.agent, onset, resources=scope)
             incident.rollback, incident.recovery = report.to_dict(), recovery.to_dict()
             incident.exposure = [vars(x) for x in self.engine.exposure(incident.agent, onset)]
             # The agent stays in its sandbox (quarantined) until an operator reinstates it.
-            incident.discarded = incident.sandbox.discard() if incident.sandbox else []
+            incident.discarded += incident.sandbox.discard() if incident.sandbox else []
             if self.policy.response.block_sources:
                 incident.blocked = self._block_sources(incident)
             incident.status = Status.RECOVERED if report.ok and recovery.ok else Status.NEEDS_ATTENTION
@@ -377,6 +381,8 @@ class IncidentManager:
         if incident.status is not Status.CONTAINED:
             raise IncidentError(f"{incident_id} is {incident.status.value}; only a contained incident can be released")
         async with self._locks[incident.agent]:
+            if incident.status is not Status.CONTAINED:  # decided while we waited
+                raise IncidentError(f"{incident_id} is {incident.status.value}; only a contained incident can be released")
             assert incident.sandbox is not None
             incident.released = await incident.sandbox.release(self.core.execute_real)
             incident.status = Status.RELEASED
@@ -498,6 +504,7 @@ class IncidentManager:
             if incident.sandbox is not None:
                 incident.sandbox.adopt(held.get(incident.id, []), self.core.manifests.get)
         self.monitor.restore([e for e in entries if e.kind == KIND_TOOL_CALL], self.core.manifests.get)
+        self.timers.restore()
         self.restored = len(self.incidents)
         if self.restored:
             log.warning("restored %d incident(s) from the journal; contained: %s", self.restored, sorted(self._open) or "none")

@@ -18,6 +18,7 @@ jobs:
       - run: pytest -q
       # The red-team drills in five random orders: recovery must not depend on which fault comes first.
       - run: python -m scenarios.drills --var-dir var/ci --shuffle 1 --repeat 5
+      - run: python -m scenarios.resilience --var-dir var/ci-resilience
       - uses: actions/upload-artifact@v4
         if: always()
         with:

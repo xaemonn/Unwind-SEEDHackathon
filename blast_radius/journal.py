@@ -264,6 +264,18 @@ class Journal:
             params.append(limit)
         return [_row_to_entry(row) for row in self._conn.execute(sql, params)]
 
+    def backup(self, path: Path | str) -> None:
+        """A consistent copy of the whole journal while it is in use."""
+        target = sqlite3.connect(str(path))
+        try:
+            self._conn.backup(target)
+            target.execute("PRAGMA journal_mode = DELETE")
+        finally:
+            target.close()
+
+    def count(self) -> int:
+        return int(self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM entries").fetchone()[0])
+
     def close(self) -> None:
         self._conn.close()
 

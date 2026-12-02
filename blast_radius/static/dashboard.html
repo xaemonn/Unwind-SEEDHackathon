@@ -125,6 +125,7 @@ function renderIncidents(items) {
     }
     acts.push(`<button onclick="openReport('${i.id}')">Report</button>`);
     acts.push(`<button onclick="openCertIn('${i.id}')">CERT-In</button>`);
+    acts.push(`<button onclick="getBundle('${i.id}')">Evidence</button>`);
     acts.push(`<button onclick="openGraph('${i.id}')">Blast radius</button>`);
     const blocked = i.damage_blocked_before_it_landed ? '<div class="muted">blocked at the door</div>' : "";
     return `<tr><td class="num">${esc(i.id)}</td><td>${esc(i.agent)}</td>
@@ -330,6 +331,15 @@ async function refreshPrivileges() {
         <td>${esc(r.suggestion)}${r.attempted_without_grant.length ? ` <span class="s-fail">tried without grant: ${esc(r.attempted_without_grant.join(", "))}</span>` : ""}</td></tr>`).join("")
     }</tbody></table>`;
   } catch (err) { /* shown elsewhere */ }
+}
+async function getBundle(id) {
+  try {
+    const res = await fetch(`/control/incidents/${id}/bundle`, {headers: {"X-Operator-Token": token}});
+    if (!res.ok) throw new Error(`could not build the evidence (${res.status})`);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await res.blob()); a.download = `${id}-evidence.zip`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (err) { toast(err.message); }
 }
 async function openReport(id) {
   try { const md = await api(`/control/incidents/${id}/report`); $("reportTitle").textContent = `Report ${id}`;

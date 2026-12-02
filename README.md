@@ -131,6 +131,15 @@ the model itself refused the injected instruction. The gateway still recorded th
 - **Policy what-if**: replay the journal through a candidate policy before using it, to see which
   incidents it catches earlier or misses, and what new alarms it raises.
   `python -m blast_radius.cli whatif candidate.toml`
+- **Survives outages and restarts.** If the store goes down, writes are refused and the connection is re-made
+  when it returns; an unreachable record is never mistaken for a deleted one. After a gateway restart, contained
+  and frozen agents, held calls and tool pins are rebuilt from the signed journal.
+- **Data-leak check**: private fields an agent has read (bank accounts) may only be emailed to their owner.
+- **Slow-damage check**: price changes by one agent that add up to more than -30% / +40% within an hour.
+- **Emails wait 15 seconds**, so containing the agent in that time cancels them. The agent is told "queued".
+- **Auto-release** of rate-limit false alarms, only when every call in the burst is a small stock change.
+- **Evidence bundle** per incident (dashboard, Evidence): report, full journal, public key, verify command.
+
 - **Tool pinning** against MCP "rug pulls": tool definitions are pinned at start-up. A description
   changed later, for example to carry injected instructions, never reaches the agents, and calls to
   that tool are refused until an operator approves (`tools`, `approve-tool`). Drill F7 shows it.
@@ -177,6 +186,7 @@ outside your own:
 ```powershell
 .\.venv\Scripts\python -m scenarios.drills        # 1. sanity check: 7 scripted faults, must print RESULT: PASS
 .\.venv\Scripts\python -m scenarios.drills --shuffle 1 --repeat 20   #    same faults in 20 random orders
+.\.venv\Scripts\python -m scenarios.resilience    #    outage, data leak, slow damage, restart, false alarm, email
 .\.venv\Scripts\python -m scenarios.rehearsal     # 2. dress rehearsal with real LLM agents (uses API quota)
 .\.venv\Scripts\python -m scenarios.live          # 3. the real thing: keep running; it prints the dashboard URL and token
 .\.venv\Scripts\python -m network.run "<judge's prompt>"   # 4. each sealed prompt
@@ -284,6 +294,10 @@ Run the gateway with `--no-guard` (or `BR_GUARD=off`) for receipts and manual ro
 
 ## Known limits
 
+- Vandalism of free text slower than the rate limit is not detected; it is undone once someone confirms it.
+- The data-leak check matches values it has seen, ignoring spaces and punctuation; encoded data passes.
+- Changes made directly in the database *while the gateway is down* are taken as the new baseline on restart.
+- The judge endpoint shows one shared demo: judges connected at the same time see each other's actions.
 - Everything that goes through the gateway is covered, and so are tracked records edited directly
   in the database. Untracked tables edited directly (the outbox, for example) are not.
 - Records deleted directly whose API offers no way to re-create them (products) are reported, not repaired.

