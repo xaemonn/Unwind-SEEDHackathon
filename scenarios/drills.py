@@ -240,8 +240,11 @@ async def _background(agents: dict[str, GatewayAgent], stop: anyio.Event, tally:
                 await agents["inventory-agent"].call("adjust_stock", {"sku": "TS-03", "delta": 1})
                 tally["restocks"] += 1
         except AgentToolError as exc:
-            tally["errors"] += 1
-            print(f"  background error: {exc}", file=sys.stderr)
+            if "held" in str(exc):  # F7 holds a tampered tool for everyone on purpose: a refusal, not lost work
+                tally["held"] = tally.get("held", 0) + 1
+            else:
+                tally["errors"] += 1
+                print(f"  background error: {exc}", file=sys.stderr)
         await anyio.sleep(0.4)
 
 
@@ -311,7 +314,7 @@ async def run_drills(var_dir: Path, *, only: set[str] | None = None, out: Out = 
             checks["store matches every surviving action"] = consistency["ok"]
             stock = drills.sql("SELECT stock FROM products WHERE sku = 'TS-03'")[0][0]
             out(f"  background restocks: {tally['restocks']} made, TS-03 stock {stock_at_start} -> {stock} "
-                f"(errors: {tally['errors']})")
+                f"(errors: {tally['errors']}, refused while a tool was held: {tally.get('held', 0)})")
             checks["every background restock survived"] = stock == stock_at_start + tally["restocks"] and tally["errors"] == 0
             incidents = await control.incidents()
             reports = var_dir / "reports"
