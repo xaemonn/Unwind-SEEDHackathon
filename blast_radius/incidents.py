@@ -290,6 +290,14 @@ class IncidentManager:
             or len(repeats) >= r.confirm_repeats
         )
 
+    async def plan(self, incident_id: str, *, from_seq: int | None = None) -> dict[str, Any]:
+        """What confirm would undo, without changing anything: the same onset rule, run as a dry run."""
+        incident = self.get(incident_id)
+        onset, reason = (from_seq, "set by operator") if from_seq is not None else self._onset(incident)
+        report = await self.engine.rollback(incident.agent, onset, dry_run=True)
+        return {"incident": incident.id, "agent": incident.agent, "status": incident.status.value,
+                "onset_seq": onset, "onset_reason": reason, "rollback": report.to_dict()}
+
     async def confirm(self, incident_id: str, *, by: str = "operator", from_seq: int | None = None) -> Incident:
         """``from_seq`` lets an operator move the onset earlier (say, to when an agent's instructions changed)."""
         incident = self.get(incident_id)

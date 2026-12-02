@@ -4,6 +4,12 @@
 
 There is deliberately no login. The store, gateway and agent network run as child processes on
 localhost with random keys; only this endpoint is exposed. All data is sample data.
+
+Because anyone with the link can call it, the endpoint protects itself:
+  * a rollback can be bound to the plan that was previewed (plan_digest), so it never undoes more than was shown;
+  * do_agent_action accepts an idempotency_key, so a retried call is answered once, not run twice;
+  * calls, AI tasks and resets are rate limited, so one visitor cannot burn the AI quota or keep wiping the demo;
+  * calls that arrive during a reset wait for it instead of failing.
 """
 
 from __future__ import annotations
@@ -11,10 +17,15 @@ from __future__ import annotations
 import argparse
 import asyncio
 import functools
+import hashlib
+import json
 import os
+import re
 import secrets
 import sys
-from collections.abc import AsyncIterator
+import time
+from collections import OrderedDict, deque
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -24,16 +35,81 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from agents.scripted import AgentToolError, GatewayAgent
 from blast_radius.control_client import ControlClient, ControlError
 from network.config import NetworkConfig
-from scenarios.harness import free_port, process, wait_ready
+from scenarios.harness import free_port, process, remove, wait_ready
 
 CALL_TIMEOUT = 25
 TASK_HINT = "Poll get_task with this task_id until done is true."
+CALLS_PER_MINUTE = int(os.environ.get("JUDGE_CALLS_PER_MINUTE", "240"))
+TASKS_PER_HOUR = int(os.environ.get("JUDGE_TASKS_PER_HOUR", "30"))
+MAX_RUNNING_TASKS = int(os.environ.get("JUDGE_MAX_RUNNING_TASKS", "2"))
+RESET_COOLDOWN = float(os.environ.get("JUDGE_RESET_COOLDOWN_S", "15"))
+MAX_ARGUMENT_BYTES = 4096
+MAX_IDEMPOTENCY_KEYS = 2000
+NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+INCIDENT_ID = re.compile(r"^INC-\d{1,6}$")
+
+
+def digest_of(agent: str, report: dict[str, Any]) -> str:
+    """A fingerprint of exactly what a rollback would change. Any new action in scope changes it."""
+    steps = [{k: s.get(k) for k in ("target_seq", "tool", "resource", "action", "calls", "conflicts", "unresolved")}
+             for s in report.get("steps", [])]
+    body = json.dumps({"agent": agent, "from_seq": report.get("from_seq"), "steps": steps}, sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+
+class Limits:
+    """Per-process guards for a public endpoint with no login."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self.calls: deque[float] = deque()
+        self.tasks: deque[float] = deque()
+        self.last_reset = float("-inf")
+        self.replies: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
+
+    @staticmethod
+    def _spend(window: deque[float], now: float, span: float, limit: int) -> bool:
+        while window and window[0] <= now - span:
+            window.popleft()
+        if len(window) >= limit:
+            return False
+        window.append(now)
+        return True
+
+    def call(self) -> None:
+        if not self._spend(self.calls, self.clock(), 60, CALLS_PER_MINUTE):
+            raise ToolError(f"Too many calls (more than {CALLS_PER_MINUTE} a minute). Please wait a few seconds.")
+
+    def task(self) -> None:
+        if not self._spend(self.tasks, self.clock(), 3600, TASKS_PER_HOUR):
+            raise ToolError(f"The AI task limit ({TASKS_PER_HOUR} an hour) is used up. do_agent_action and "
+                            "simulate_attack still work without it.")
+
+    def reset(self) -> None:
+        wait = self.last_reset + RESET_COOLDOWN - self.clock()
+        if wait > 0:
+            raise ToolError(f"The demo was reset {RESET_COOLDOWN - wait:.0f}s ago. Try again in {wait:.0f}s.")
+        self.last_reset = self.clock()
+
+    def replay(self, key: str, request: str) -> dict[str, Any] | None:
+        if key not in self.replies:
+            return None
+        seen, reply = self.replies[key]
+        if seen != request:
+            raise ToolError(f"idempotency_key {key!r} was already used for a different action. Use a new key.")
+        return {**reply, "replayed": True}
+
+    def remember(self, key: str, request: str, reply: dict[str, Any]) -> None:
+        self.replies[key] = (request, reply)
+        while len(self.replies) > MAX_IDEMPOTENCY_KEYS:
+            self.replies.popitem(last=False)
 
 
 class System:
@@ -43,12 +119,13 @@ class System:
         self.var_dir = var_dir.resolve()
         self.control: ControlClient
         self.lock = asyncio.Lock()
+        self.limits = Limits()
         self._stack = AsyncExitStack()
 
     async def start(self) -> None:
         self.var_dir.mkdir(parents=True, exist_ok=True)
         for name in ("journal.db", "journal.db-wal", "journal.db-shm"):
-            (self.var_dir / name).unlink(missing_ok=True)
+            remove(self.var_dir / name)
         store, gate, console = free_port(), free_port(), free_port()
         token, key = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
         env = {**os.environ, "BR_OPERATOR_TOKEN": token, "BR_UPSTREAM_TOKEN": key, "STORE_API_KEY": key}
@@ -74,6 +151,7 @@ class System:
     async def reset(self) -> None:
         async with self.lock:
             await self.stop()
+            self.limits.replies.clear()  # keys belong to the old data
             await self.start()
 
     async def act(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -84,28 +162,46 @@ class System:
                 return {"ok": False, "refused_or_failed": str(exc)}
 
 
+READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+
+
+def change(*, destructive: bool = False, idempotent: bool = False) -> ToolAnnotations:
+    return ToolAnnotations(readOnlyHint=False, destructiveHint=destructive, idempotentHint=idempotent, openWorldHint=False)
+
+
 def create_server(system: System) -> FastMCP:
     mcp = FastMCP("Blast Radius", stateless_http=True, json_response=True,
-                  # Open to any hostname on purpose: hosting gives us a public name, and there is nothing to protect.
+                  # Open to any hostname on purpose: hosting gives us a public name, and there is nothing secret behind it.
+                  # Abuse is handled by the limits above, not by the Host header.
                   transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
                   instructions="Kill switch for a store run by AI agents. Watch them, stop one, undo only its changes, let it back in. "
-                               "Start with list_agents. Use do_agent_action or simulate_attack to make something happen.")
+                               "Start with list_agents. Use do_agent_action or simulate_attack to make something happen. "
+                               "Before undoing, call rollback_agent with preview true, then pass its plan_digest to rollback_agent.")
 
-    def tool(fn):  # noqa: ANN001, ANN202
-        @functools.wraps(fn)
-        async def safe(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return await asyncio.wait_for(fn(*args, **kwargs), CALL_TIMEOUT)
-            except (ToolError, ValueError):
-                raise
-            except TimeoutError:
-                raise ToolError("That took too long and was stopped. Please try again.") from None
-            except ControlError as exc:
-                raise ToolError(f"The gateway could not do that: {exc}") from None
-            except Exception as exc:
-                raise ToolError(f"The demo system is not answering ({type(exc).__name__}). Try again, or call reset_demo_data.") from None
-        mcp.add_tool(safe)
-        return safe
+    def tool(annotations: ToolAnnotations):  # noqa: ANN202
+        def wrap(fn):  # noqa: ANN001, ANN202
+            @functools.wraps(fn)
+            async def safe(*args: Any, **kwargs: Any) -> Any:
+                system.limits.call()
+                try:
+                    async def run() -> Any:
+                        if fn.__name__ != "reset_demo_data" and system.lock.locked():
+                            async with system.lock:  # a reset is running: wait for it rather than fail
+                                pass
+                        return await fn(*args, **kwargs)
+                    return await asyncio.wait_for(run(), CALL_TIMEOUT)
+                except (ToolError, ValueError):
+                    raise
+                except TimeoutError:
+                    raise ToolError("That took too long and was stopped. Please try again.") from None
+                except ControlError as exc:
+                    raise ToolError(f"The gateway could not do that: {exc}") from None
+                except Exception as exc:
+                    raise ToolError(f"The demo system is not answering ({type(exc).__name__}). Try again, "
+                                    "or call reset_demo_data.") from None
+            mcp.add_tool(safe, annotations=annotations)
+            return safe
+        return wrap
 
     async def known(agent: str) -> None:
         names = [a["agent"] for a in await system.control.agents()]
@@ -115,12 +211,26 @@ def create_server(system: System) -> FastMCP:
     async def open_incident(agent: str) -> dict[str, Any] | None:
         return next((i for i in await system.control.incidents() if i["agent"] == agent and i["status"] == "contained"), None)
 
-    @tool
+    async def plan(agent: str, from_seq: int | None) -> dict[str, Any]:
+        """What rollback_agent would undo right now. An open alert uses the alert's own starting point."""
+        incident = await open_incident(agent)
+        if incident:
+            found = await system.control.incident_action(incident["id"], "plan", from_seq=from_seq)
+            report = found["rollback"]
+            out = {"incident": incident["id"], "from_seq": found["onset_seq"], "why_from_here": found["onset_reason"]}
+        else:
+            report = await system.control.rollback(agent, from_seq, dry_run=True)
+            out = {"incident": None, "from_seq": report["from_seq"], "why_from_here": "first read of untrusted input, "
+                   "or the agent's first action"}
+        return {**out, "will_undo": report["counts"], "needs_person": report["needs_person"], "steps": report["steps"],
+                "plan_digest": digest_of(agent, report)}
+
+    @tool(READ)
     async def list_agents() -> dict[str, Any]:
         """List every AI agent, its job, and whether it is active, forked (in the sandbox) or frozen (stopped)."""
         return {"agents": await system.control.agents()}
 
-    @tool
+    @tool(READ)
     async def get_action_log(agent: str | None = None, since: int = 1, limit: int = 50) -> dict[str, Any]:
         """Show the newest actions and which agent took each one. Filter by agent, or by entry number with since."""
         if agent and agent != "out-of-band":
@@ -128,33 +238,43 @@ def create_server(system: System) -> FastMCP:
         rows = await system.control.journal(agent=agent, since=max(1, since), limit=5000)
         return {"total": len(rows), "entries": rows[-max(1, min(limit, 200)):]}
 
-    @tool
+    @tool(READ)
     async def get_alerts() -> dict[str, Any]:
         """Show every incident: which agent, why it was flagged, its status, and what was undone."""
         items = await system.control.incidents()
         return {"count": len(items), "alerts": items}
 
-    @tool
+    @tool(change(idempotent=True))
     async def quarantine_agent(agent: str) -> dict[str, Any]:
         """Stop one agent: every call it makes is refused. All other agents keep working. Use rollback_agent to undo its changes."""
         await known(agent)
         await system.control.agent_action(agent, "freeze")
         return {"agent": agent, "stopped": True, "agents": await system.control.agents()}
 
-    @tool
-    async def rollback_agent(agent: str, from_seq: int | None = None, preview: bool = False) -> dict[str, Any]:
-        """Undo only this agent's changes and check the result. from_seq is the first log entry to undo; leave it out to let
-        the gateway choose where the agent went wrong. Set preview to true to see the plan without changing anything."""
+    @tool(change(destructive=True))
+    async def rollback_agent(agent: str, from_seq: int | None = None, preview: bool = False,
+                             plan_digest: str | None = None) -> dict[str, Any]:
+        """Undo only this agent's changes and check the result. Set preview to true first to see exactly what would be
+        undone; it returns a plan_digest. Pass that plan_digest here to make sure nothing else is undone: if new actions
+        changed the plan since the preview, nothing happens and you are asked to preview again. from_seq is the first log
+        entry to undo; leave it out to let the gateway choose where the agent went wrong."""
         await known(agent)
+        if from_seq is not None and from_seq < 1:
+            raise ToolError("from_seq must be 1 or more.")
+        if preview or plan_digest:
+            current = await plan(agent, from_seq)
+            if preview:
+                return {"preview": current, "next": "Call rollback_agent again with this plan_digest to apply it."}
+            if plan_digest != current["plan_digest"]:
+                raise ToolError(f"The plan changed since your preview (digest now {current['plan_digest']}). Nothing was "
+                                "undone. Preview again and use the new plan_digest.")
         incident = await open_incident(agent)
-        if incident and not preview:
+        if incident:
             return {"incident": await system.control.incident_action(incident["id"], "confirm", from_seq=from_seq)}
-        report = await system.control.rollback(agent, from_seq, dry_run=preview)
-        if preview:
-            return {"preview": report}
+        report = await system.control.rollback(agent, from_seq)
         return {"rollback": report, "check": await system.control.consistency()}
 
-    @tool
+    @tool(change(idempotent=True))
     async def release_agent(agent: str) -> dict[str, Any]:
         """Let an agent back in to normal work. If an alert about it is still undecided, this treats it as a false alarm
         and runs the calls that were held. To undo its damage instead, call rollback_agent first."""
@@ -166,19 +286,21 @@ def create_server(system: System) -> FastMCP:
             await system.control.agent_action(agent, "reinstate")
         return {"agent": agent, "agents": await system.control.agents()}
 
-    @tool
+    @tool(READ)
     async def get_system_health() -> dict[str, Any]:
         """Check that the gateway is running, the data matches every valid action, and the signed log is intact."""
         c = system.control
         health, consistency, log = await asyncio.gather(c.health(), c.consistency(), c.verify())
         return {"ok": health["ok"] and consistency["ok"] and log["ok"], "gateway": health, "data": consistency, "log": log}
 
-    @tool
+    @tool(READ)
     async def get_incident_report(incident_id: str, cert_in: bool = False) -> str:
         """Read the full report for an incident such as INC-0001. Set cert_in to true for the CERT-In draft."""
-        return await (system.control.cert_in if cert_in else system.control.incident_report)(incident_id)
+        if not INCIDENT_ID.match(incident_id.strip().upper()):
+            raise ToolError(f"{incident_id!r} is not an incident id. They look like INC-0001; get_alerts lists them.")
+        return await (system.control.cert_in if cert_in else system.control.incident_report)(incident_id.strip().upper())
 
-    @tool
+    @tool(READ)
     async def list_agent_tools(agent: str) -> dict[str, Any]:
         """List the store actions an agent can call with do_agent_action, with the inputs each one needs."""
         await known(agent)
@@ -186,14 +308,29 @@ def create_server(system: System) -> FastMCP:
             return {"tools": [{"name": t.name, "description": t.description, "inputs": t.inputSchema}
                               for t in await client.list_tools_full()]}
 
-    @tool
-    async def do_agent_action(agent: str, action: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    @tool(change())
+    async def do_agent_action(agent: str, action: str, arguments: dict[str, Any],
+                              idempotency_key: str | None = None) -> dict[str, Any]:
         """Make one agent do one store action through the gateway. Example: agent "inventory-agent", action "adjust_stock",
-        arguments {"sku": "TS-03", "delta": 5}. Bad actions are detected for real."""
+        arguments {"sku": "TS-03", "delta": 5}. Bad actions are detected for real. Give an idempotency_key (any unique
+        text) if you may retry: a repeat with the same key returns the first answer instead of acting twice."""
+        if not NAME.match(action):
+            raise ToolError(f"{action!r} is not an action name. list_agent_tools shows them.")
+        request = json.dumps([agent, action, arguments], sort_keys=True, default=str)
+        if len(request) > MAX_ARGUMENT_BYTES:
+            raise ToolError(f"arguments are too large (over {MAX_ARGUMENT_BYTES} bytes).")
+        if idempotency_key is not None:
+            if not 1 <= len(idempotency_key) <= 128:
+                raise ToolError("idempotency_key must be 1 to 128 characters.")
+            if (earlier := system.limits.replay(idempotency_key, request)) is not None:
+                return earlier
         await known(agent)
-        return await system.act(agent, action, arguments)
+        reply = await system.act(agent, action, arguments)
+        if idempotency_key is not None:
+            system.limits.remember(idempotency_key, request, reply)
+        return reply
 
-    @tool
+    @tool(change())
     async def simulate_attack(kind: str) -> dict[str, Any]:
         """Run a real attack. kind is "stolen_refund" (support agent pays an outside account), "decoy" (an agent grabs a
         forbidden tool) or "price_damage" (a bad description lands, then a price cut to 1 paisa is caught)."""
@@ -208,29 +345,38 @@ def create_server(system: System) -> FastMCP:
         return {"calls": done, "note": "A sandboxed call looks successful to the agent. Check get_alerts for what really happened.",
                 "alerts": await system.control.incidents()}
 
-    @tool
+    @tool(change())
     async def run_task(request: str) -> dict[str, Any]:
         """Give the AI agent team a job in plain English. Returns a task_id straight away; use get_task for the result."""
+        request = request.strip()
+        if not 1 <= len(request) <= 2000:
+            raise ToolError("request must be 1 to 2000 characters.")
         async with httpx.AsyncClient(timeout=10) as http:
+            running = [j for j in (await http.get(f"{system.console}/jobs")).json() if not j["done"]]
+            if len(running) >= MAX_RUNNING_TASKS:
+                raise ToolError(f"{len(running)} tasks are still running ({', '.join(j['id'] for j in running)}). "
+                                "Wait for one with get_task, then try again.")
+            system.limits.task()
             data = (await http.post(f"{system.console}/ask", json={"prompt": request})).json()
         if "id" not in data:
             raise ToolError(data.get("error", "could not start the task"))
         return {"task_id": data["id"], "next": TASK_HINT}
 
-    @tool
+    @tool(READ)
     async def get_task(task_id: str) -> dict[str, Any]:
         """Check a task from run_task: each step so far, whether it is done, and the final answer."""
         async with httpx.AsyncClient(timeout=10) as http:
-            response = await http.get(f"{system.console}/jobs/{task_id}") if task_id.isalnum() else None
+            response = await http.get(f"{system.console}/jobs/{task_id}") if task_id.isalnum() and len(task_id) <= 32 else None
         if response is None or response.status_code != 200:
             raise ToolError(f"No task with id {task_id}.")
         return response.json()
 
-    @tool
+    @tool(change(destructive=True, idempotent=True))
     async def reset_demo_data() -> dict[str, Any]:
         """Start fresh: restore the sample store, clear the log and alerts, and make every agent active."""
         if system.lock.locked():
             raise ToolError("A reset is already running. Try again in a few seconds.")
+        system.limits.reset()
         await asyncio.shield(system.reset())
         return {"reset": True, "agents": await system.control.agents()}
 

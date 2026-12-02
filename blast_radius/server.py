@@ -340,10 +340,16 @@ def create_app(settings: Settings) -> Starlette:
                 if from_seq is not None and (not isinstance(from_seq, int) or from_seq < 1):
                     raise _BadRequest("from_seq must be a positive integer")
                 incident = await incidents().confirm(incident_id, from_seq=from_seq)
+            elif action == "plan":  # a dry run of confirm: same onset rule, nothing changes
+                body = await request.json() if await request.body() else {}
+                from_seq = body.get("from_seq") if isinstance(body, dict) else None
+                if from_seq is not None and (not isinstance(from_seq, int) or from_seq < 1):
+                    raise _BadRequest("from_seq must be a positive integer")
+                return JSONResponse(await incidents().plan(incident_id, from_seq=from_seq))
             elif action == "release":
                 incident = await incidents().release(incident_id)
             else:
-                raise _BadRequest(f"unknown action {action!r}; use confirm or release")
+                raise _BadRequest(f"unknown action {action!r}; use plan, confirm or release")
         except IncidentError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         return JSONResponse(incident.to_dict())

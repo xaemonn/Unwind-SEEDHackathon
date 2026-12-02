@@ -12,7 +12,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from scenarios.harness import ROOT, free_port
+from scenarios.harness import ROOT, free_port, stop
 
 
 @pytest.mark.e2e
@@ -30,8 +30,7 @@ def test_judge_endpoint_does_every_job_without_a_login(tmp_path):
             time.sleep(0.2)
         anyio.run(_jobs, f"http://127.0.0.1:{port}/mcp")
     finally:
-        proc.terminate()
-        proc.wait(timeout=15)
+        stop(proc)
 
 
 async def _jobs(url: str) -> None:
@@ -51,16 +50,24 @@ async def _jobs(url: str) -> None:
         async def mode(agent):
             return next(a["mode"] for a in (await call("list_agents"))["agents"] if a["agent"] == agent)
 
-        assert len((await s.list_tools()).tools) == 14
+        tools = {t.name: t for t in (await s.list_tools()).tools}
+        assert len(tools) == 14
+        assert tools["list_agents"].annotations.readOnlyHint and tools["reset_demo_data"].annotations.destructiveHint
         before = await stock()
-        await call("do_agent_action", agent="inventory-agent", action="adjust_stock", arguments={"sku": "TS-03", "delta": 5})
+        restock = dict(agent="inventory-agent", action="adjust_stock", arguments={"sku": "TS-03", "delta": 5},
+                       idempotency_key="restock-1")
+        await call("do_agent_action", **restock)
+        assert (await call("do_agent_action", **restock))["replayed"] is True  # a retry is answered, not run twice
+        assert (await s.call_tool("do_agent_action", {**restock, "arguments": {"sku": "TS-03", "delta": 9}})).isError
         await call("simulate_attack", kind="price_damage")
         await call("quarantine_agent", agent="pricing-agent")
         refused = await call("do_agent_action", agent="pricing-agent", action="get_product", arguments={"sku": "TS-03"})
         assert refused["ok"] is False
         assert (await stock())["stock"] == before["stock"] + 5  # others keep working
-        assert "preview" in await call("rollback_agent", agent="pricing-agent", preview=True)
-        await call("rollback_agent", agent="pricing-agent", from_seq=1)
+        preview = (await call("rollback_agent", agent="pricing-agent", from_seq=1, preview=True))["preview"]
+        assert preview["steps"] and preview["plan_digest"]
+        assert (await s.call_tool("rollback_agent", {"agent": "pricing-agent", "from_seq": 1, "plan_digest": "0" * 16})).isError
+        await call("rollback_agent", agent="pricing-agent", from_seq=1, plan_digest=preview["plan_digest"])
         after = await stock()
         assert {**after, "stock": 0, "updated_at": 0} == {**before, "stock": 0, "updated_at": 0}  # bad changes undone
         assert after["stock"] == before["stock"] + 5  # healthy work kept
@@ -82,3 +89,36 @@ async def _jobs(url: str) -> None:
         await call("reset_demo_data")
         assert (await call("get_alerts"))["count"] == 0
         assert (await stock())["stock"] == before["stock"]
+
+
+def test_limits_guard_a_public_endpoint(monkeypatch):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    from scenarios import judge
+    now = [0.0]
+    limits = judge.Limits(clock=lambda: now[0])
+    monkeypatch.setattr(judge, "CALLS_PER_MINUTE", 3)
+    for _ in range(3):
+        limits.call()
+    with pytest.raises(ToolError):
+        limits.call()
+    now[0] = 61
+    limits.call()  # the window moved on
+    limits.reset()
+    with pytest.raises(ToolError):
+        limits.reset()  # too soon after the last reset
+    limits.remember("k", "a", {"ok": True})
+    assert limits.replay("k", "a") == {"ok": True, "replayed": True}
+    with pytest.raises(ToolError):
+        limits.replay("k", "b")  # same key, different action
+    assert limits.replay("other", "a") is None
+
+
+def test_plan_digest_changes_with_the_plan():
+    from scenarios.judge import digest_of
+    report = {"from_seq": 3, "steps": [{"target_seq": 4, "tool": "update_product", "resource": "product:TS-03",
+                                        "action": "restore", "calls": [], "conflicts": [], "unresolved": []}]}
+    grown = {**report, "steps": [*report["steps"], {**report["steps"][0], "target_seq": 9}]}
+    assert digest_of("pricing-agent", report) == digest_of("pricing-agent", dict(report))
+    assert digest_of("pricing-agent", report) != digest_of("pricing-agent", grown)
+    assert digest_of("pricing-agent", report) != digest_of("support-agent", report)
