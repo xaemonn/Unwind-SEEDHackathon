@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest -q
+      # The red-team drills in five random orders: recovery must not depend on which fault comes first.
+      - run: python -m scenarios.drills --var-dir var/ci --shuffle 1 --repeat 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drill-reports
+          path: var/ci/**/reports/
+          if-no-files-found: ignore

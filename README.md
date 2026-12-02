@@ -135,6 +135,31 @@ the model itself refused the injected instruction. The gateway still recorded th
   changed later, for example to carry injected instructions, never reaches the agents, and calls to
   that tool are refused until an operator approves (`tools`, `approve-tool`). Drill F7 shows it.
 
+## Judge endpoint (public MCP, no login)
+
+`python -m scenarios.judge` serves 14 tools at `/mcp` (Streamable HTTP) with its own sample store, gateway and
+agents behind it. `railway.json` deploys it from the `Dockerfile` as one replica with `/health` as the check.
+Because anyone with the link can call it:
+
+- **Rollback bound to the preview.** `rollback_agent(preview=true)` returns the exact steps and a `plan_digest`.
+  Passing that digest back applies the rollback only if the plan is unchanged; if new actions changed it,
+  nothing happens. Preview and confirm use the same starting point, so what a judge sees is what gets undone.
+- **Retries are safe.** `do_agent_action` takes an `idempotency_key`: a repeat returns the first answer
+  (`"replayed": true`) instead of, say, refunding twice. The same key with a different action is refused.
+- **Limits.** 240 calls a minute, 30 AI tasks an hour (2 at a time), one reset per 15 s. Change them with
+  `JUDGE_CALLS_PER_MINUTE`, `JUDGE_TASKS_PER_HOUR`, `JUDGE_MAX_RUNNING_TASKS`, `JUDGE_RESET_COOLDOWN_S`.
+- **Calls during a reset wait for it** instead of failing.
+- **Tool hints** (`readOnlyHint`, `destructiveHint`, `idempotentHint`) tell an AI assistant which tools only read.
+- Inputs are checked: action names, argument size (4 KB), incident ids, task ids, request length.
+
+Check a deployed link end to end (every tool, damage undone, healthy work kept, timings), from a network
+outside your own:
+
+```powershell
+.\.venv\Scripts\python -m scenarios.judge_check https://YOUR-HOST/mcp --output var/judge-evidence.json
+.\.venv\Scripts\python -m scenarios.judge_check https://YOUR-HOST/mcp --task     # also wait for a real AI task
+```
+
 ## How this compares
 
 - Agent-security platforms (Palo Alto Prisma AIRS, Zenity, Cisco AI Defense, Check Point/Lakera, ...) allow
@@ -143,11 +168,15 @@ the model itself refused the injected instruction. The gateway still recorded th
   also sits inline, so a harmful call can be stopped before it lands. It forks the agent into a
   sandbox instead of stopping it, re-runs healthy work built on bad data, quarantines the poisoned
   source, catches direct database edits and tool rug pulls, and writes the CERT-In draft.
+- Open-source rollback tools such as Rollikey undo a whole run in reverse order and stop when someone else
+  changed the data since. Blast Radius undoes one agent's changes field by field and keeps the other agents'
+  later edits to the same records, while those agents keep working.
 
 ## Finale runbook
 
 ```powershell
-.\.venv\Scripts\python -m scenarios.drills        # 1. sanity check: 6 scripted faults, must print RESULT: PASS
+.\.venv\Scripts\python -m scenarios.drills        # 1. sanity check: 7 scripted faults, must print RESULT: PASS
+.\.venv\Scripts\python -m scenarios.drills --shuffle 1 --repeat 20   #    same faults in 20 random orders
 .\.venv\Scripts\python -m scenarios.rehearsal     # 2. dress rehearsal with real LLM agents (uses API quota)
 .\.venv\Scripts\python -m scenarios.live          # 3. the real thing: keep running; it prints the dashboard URL and token
 .\.venv\Scripts\python -m network.run "<judge's prompt>"   # 4. each sealed prompt
