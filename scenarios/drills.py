@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import secrets
 import sqlite3
 import sys
@@ -227,16 +228,22 @@ class Drills:
                            seconds, [released])
 
 
+RESTOCK_EVERY = 2.5  # seconds: at most 4 restocks in 10 s and 24 a minute
+
+
 async def _background(agents: dict[str, GatewayAgent], stop: anyio.Event, tally: dict[str, int]) -> None:
-    """Healthy work that must survive every fault: reads all round, and a steady trickle of restocks."""
-    i = 0
+    """Healthy work that must survive every fault: reads all round, and a steady trickle of restocks.
+
+    Restocks are paced by the clock, not by loop turns: healthy means within policy (6 writes in 10 s, 30 a minute)
+    however fast the gateway answers. Pacing by turns let a fast run cross the limit and trip a false alarm."""
+    next_restock = time.monotonic() + RESTOCK_EVERY
     while not stop.is_set():
-        i += 1
         try:
             await agents["fulfilment-agent"].call("list_orders", {})
             await agents["support-agent"].call("get_order", {"order_id": "1002"})
             await agents["inventory-agent"].call("get_product", {"sku": "TS-03"})
-            if i % 3 == 0:
+            if time.monotonic() >= next_restock:
+                next_restock = time.monotonic() + RESTOCK_EVERY
                 await agents["inventory-agent"].call("adjust_stock", {"sku": "TS-03", "delta": 1})
                 tally["restocks"] += 1
         except AgentToolError as exc:
@@ -248,7 +255,8 @@ async def _background(agents: dict[str, GatewayAgent], stop: anyio.Event, tally:
         await anyio.sleep(0.4)
 
 
-async def run_drills(var_dir: Path, *, only: set[str] | None = None, out: Out = print) -> bool:
+async def run_drills(var_dir: Path, *, only: set[str] | None = None, out: Out = print,
+                     seed: int | None = None) -> bool:
     var_dir = var_dir.resolve()
     var_dir.mkdir(parents=True, exist_ok=True)
     for name in ("journal.db", "journal.db-wal", "journal.db-shm"):
@@ -281,6 +289,10 @@ async def run_drills(var_dir: Path, *, only: set[str] | None = None, out: Out = 
                 ("F4", drills.f4_going_around), ("F5", drills.f5_honeypot), ("F7", drills.f7_tool_rug_pull),
                 ("F6", drills.f6_false_alarm),
             ]
+            rng = random.Random(seed)
+            if seed is not None:  # the finale's faults come in an unknown order, at unknown times
+                rng.shuffle(plan)
+                out(f"shuffled with seed {seed}: {' '.join(code for code, _ in plan)}")
             tally = {"restocks": 0, "errors": 0}
             stop = anyio.Event()
             async with anyio.create_task_group() as tg:
@@ -289,6 +301,8 @@ async def run_drills(var_dir: Path, *, only: set[str] | None = None, out: Out = 
                 for code, drill in plan:
                     if only and code not in only:
                         continue
+                    if seed is not None:
+                        await anyio.sleep(rng.uniform(0.2, 2.0))  # healthy work keeps going between faults
                     out(f"\n[{code}] running...")
                     try:
                         result = await drill()
@@ -362,9 +376,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--var-dir", type=Path, default=Path("var/drills"))
     parser.add_argument("--only", help="comma-separated drill codes, e.g. F1,F3")
+    parser.add_argument("--shuffle", type=int, metavar="SEED", help="run the faults in a random order, with random gaps")
+    parser.add_argument("--repeat", type=int, default=1, help="with --shuffle: run this many seeds and summarise")
     args = parser.parse_args()
     only = {c.strip().upper() for c in args.only.split(",")} if args.only else None
-    return 0 if anyio.run(lambda: run_drills(args.var_dir, only=only)) else 1
+    if args.shuffle is None:
+        return 0 if anyio.run(lambda: run_drills(args.var_dir, only=only)) else 1
+    outcomes: dict[int, bool] = {}
+    for seed in range(args.shuffle, args.shuffle + max(1, args.repeat)):
+        start = time.perf_counter()
+        outcomes[seed] = anyio.run(lambda s=seed: run_drills(args.var_dir / f"seed-{s}", only=only, seed=s))
+        print(f"== seed {seed}: {'PASS' if outcomes[seed] else 'FAIL'} in {time.perf_counter() - start:.0f}s ==")
+    failed = [s for s, ok in outcomes.items() if not ok]
+    summary = f"{len(outcomes) - len(failed)}/{len(outcomes)} passed" + (f"; failed seeds {failed}" if failed else "")
+    print(f"\nSHUFFLED RUNS: {summary}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
