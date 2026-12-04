@@ -41,7 +41,7 @@ const THREATS = [
 ];
 const FEATURES = [
   {id: "receipts", cat: "Prove", title: "Signed receipts", text: "Every action, who did it, and the record before and after.",
-   more: "Append-only journal, SHA-256 hash chain, Ed25519 signatures. An intent is written before any write. Verify offline: <code>python -m blast_radius.cli verify-journal</code>"},
+   more: "Append-only journal, SHA-256 hash chain, Ed25519 signatures. An intent is written before any write. Verify offline: <code>python -m unwind.cli verify-journal</code>"},
   {cat: "Detect", title: "Rules & budgets", text: "Refunds only to the account on file. No 50% price swings. Spend caps.",
    more: "Plain config in <code>config/policy.toml</code>, plus per-agent allowlists and rate limits."},
   {cat: "Detect", title: "Decoys", text: "A bulk-refund tool and an audit-hold order no honest task touches.",
@@ -64,7 +64,7 @@ const FEATURES = [
    more: "Timeline, what changed, what was done, recovery checks, exposure, and the journal head hash. Plus a CERT-In draft."},
   {cat: "Prove", title: "Policy what-if", text: "Test a new policy against past traffic first.",
    more: "Which incidents would it catch earlier? Which would it miss? What new alarms would it raise?"},
-  {cat: "Operate", title: "Live dashboard", text: "Agents, incidents with stopwatches, blast-radius graphs.",
+  {cat: "Operate", title: "Live dashboard", text: "Agents, incidents with stopwatches, unwind graphs.",
    more: "Confirm, release, freeze, reinstate, approve tools, verify the journal. <a href='/dashboard'>Open →</a>"},
   {cat: "Operate", title: "Real AI agents", text: "A lead and five specialists on free models, all through the gateway.",
    more: "Agents never see provider keys; a busy model falls back to the next. <a href='" + CONSOLE + "' target='_blank'>Try the console →</a>"},
@@ -102,7 +102,7 @@ function tab(t) {
   document.querySelectorAll("#tabs button").forEach(b => { b.classList.toggle("on", b.dataset.t === t); b.setAttribute("aria-pressed", b.dataset.t === t); });
   $("askR").innerHTML = t === "f" ? FEATURES.map(f => `<details name="x"><summary>${f.title}<small>${f.cat}</small></summary><p>${f.text} ${f.more}</p></details>`).join("")
     : t === "o" ? THREATS.map(x => `<details name="x"><summary>${x.name}<small>${COV[x.cov]}</small></summary><p>${x.q}</p><ul>${x.does.map(d => `<li>${d}</li>`).join("")}</ul></details>`).join("")
-    : `<div class="scroll"><table><thead><tr><th>What it does</th><th>Allow or block tools</th><th>Rubrik Agent Rewind</th><th>Blast Radius</th></tr></thead><tbody>${ROWS.map(([a, b, c, d]) => `<tr><td>${a}</td><td>${b.slice(2)}</td><td>${c.slice(2)}</td><td>${d}</td></tr>`).join("")}</tbody></table></div><p>From our November 2026 review.</p>`;
+    : `<div class="scroll"><table><thead><tr><th>What it does</th><th>Allow or block tools</th><th>Rubrik Agent Rewind</th><th>Unwind</th></tr></thead><tbody>${ROWS.map(([a, b, c, d]) => `<tr><td>${a}</td><td>${b.slice(2)}</td><td>${c.slice(2)}</td><td>${d}</td></tr>`).join("")}</tbody></table></div><p>From our November 2026 review.</p>`;
 }
 $("tabs").onclick = (e) => e.target.dataset.t && tab(e.target.dataset.t); tab("f");
 const due = Date.now() + 6 * 3600e3;
@@ -146,8 +146,8 @@ function drawBlast(p) {
   roll(live);
 }
 // ---- footer: one letter goes rogue, is ringed, and is put right. The others never move.
-const letters = [..."BLAST"].map(c => [c, 0]).concat([..."RADIUS"].map(c => [c, 1]));
-$("giant").innerHTML = letters.map(([c, w], i) => `<span class="${i === 5 ? "gap" : ""} ${i === 6 ? "rogue" : ""}">${c}</span>`).join("") + '<i id="ring"></i>';
+const letters = [..."UNWIND"].map(c => [c, 0]);
+$("giant").innerHTML = letters.map(([c, w], i) => `<span class="${i === 2 ? "rogue" : ""}">${c}</span>`).join("") + '<i id="ring"></i>';
 function fitEnd() { const g = $("giant"); g.style.fontSize = "100px"; const last = g.querySelector("span:last-of-type"), w = last.offsetLeft + last.offsetWidth; if (w) g.style.fontSize = 100 * (g.clientWidth - 2) / w + "px"; }
 function drawEnd(p) {
   const el = document.querySelector(".rogue"), bad = ease((p - .45) / .2) * (1 - ease((p - .82) / .16)), ring = $("ring");

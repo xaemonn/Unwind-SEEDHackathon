@@ -1,6 +1,6 @@
 """Detectors. Each one turns an observation into signals; deciding what to do is incidents.py's job.
 
-Before a call reaches the system:  honeypot, allowlist, tripwire, rate, budget, rules, egress, drift.
+Before a call reaches the system:  honeypot, allowlist, tripwire, rate, budget, rules, egress, drift, duplicate.
 After a call returned:             injection (untrusted text that reads like instructions).
 Pre-call signals matter most: if they contain the agent, the triggering call itself never lands.
 """
@@ -14,11 +14,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from blast_radius.journal import Entry
-from blast_radius.manifest import Effect, TemplateError, ToolManifest, render
-from blast_radius.policy import Budget, Check, Limits, Policy, Rule, Severity
-from blast_radius.records import is_number
-from blast_radius.upstream import ToolResult, Upstream
+from unwind.journal import Entry
+from unwind.manifest import Effect, TemplateError, ToolManifest, render, resolve_path
+from unwind.plaintext import normalise, squash, squashed_views, views
+from unwind.policy import Budget, Check, Limits, Policy, Rule, Severity
+from unwind.records import is_number
+from unwind.upstream import ToolResult, Upstream
 
 
 @dataclass
@@ -54,17 +55,19 @@ class Monitor:
         self._real_writes: dict[str, deque[tuple[float, int]]] = defaultdict(deque)  # (ts, seq) of real changes
         self._spend: dict[tuple[str, str], deque[tuple[float, float]]] = defaultdict(deque)
 
+        self._done: dict[tuple[str, ...], float] = {}  # (agent, tool, arguments) -> when
         self._secrets: dict[str, str] = {}   # normalised private value -> its owner
         self._owners: set[str] = set()
-        self._drift: dict[tuple[str, str, str], deque[tuple[float, float, int]]] = defaultdict(deque)  # (ts, value before, seq)
+        self._drift: dict[tuple[str, str, str], deque[tuple[float, float, int, float]]] = defaultdict(deque)  # (ts, before, seq, after)
 
     def forgive(self, agent: str) -> None:
         """An operator vouched for this agent (released or reinstated it): its rate window starts fresh.
         Spend budgets are not reset: money already spent still counts."""
         self._attempts.pop(agent, None)
         self._real_writes.pop(agent, None)
-        for key in [k for k in self._drift if k[0] == agent]:
-            del self._drift[key]
+        for store in (self._drift, self._done):
+            for key in [k for k in store if k[0] == agent]:
+                del store[key]
 
     def restore(self, entries: list[Entry], manifest: Callable[[str], ToolManifest]) -> None:
         """After a gateway restart: relearn spending, slow changes and private values from the journal.
@@ -108,6 +111,7 @@ class Monitor:
             signals.extend(self._rate(agent, agent_policy.limits, now, signal))
             signals.extend(self._budget(agent, name, args, agent_policy.budgets, now, signal))
             signals.extend(self._egress(name, args, signal))
+            signals.extend(self._duplicate(agent, name, args, now, signal))
             signals.extend(self._drifting(agent, name, args, resource, now, signal))
         for rule in self.policy.rules_for(name):
             found = await self._rule(rule, agent, args, signal)
@@ -165,8 +169,8 @@ class Monitor:
                 owner = value.get(e.owner)
                 if isinstance(owner, str) and owner:
                     for secret in (value.get(f) for f in e.secrets):
-                        if isinstance(secret, str) and len(_plain(secret)) >= 6:
-                            self._secrets[_plain(secret)] = owner.lower()
+                        if isinstance(secret, str) and len(squash(secret)) >= 6:
+                            self._secrets[squash(secret)] = owner.lower()
                             self._owners.add(owner.lower())
             for v in value.values():
                 self._learn(v)
@@ -174,17 +178,30 @@ class Monitor:
     def _egress(self, name: str, args: dict[str, Any], signal: Callable[..., Signal]) -> list[Signal]:
         out = []
         for e in (e for e in self.policy.egress if e.tool == name):
-            to = str(args.get(e.to, "")).strip().lower()
-            text = " ".join(str(args.get(f, "")) for f in e.text)
-            plain, lower = _plain(text), text.lower()
-            whose = {owner for secret, owner in self._secrets.items() if secret in plain and owner != to}
+            to = str(args.get(e.to, "")).strip().lower() if e.to else ""
+            text = " ".join(_arg(args, f) for f in e.text)
+            plain, lower = squashed_views(text), normalise(text).lower()
+            whose = {owner for secret, owner in self._secrets.items() if owner != to and any(secret in p for p in plain)}
             if whose:
-                out.append(signal("egress", Severity.CRITICAL, f"would send {len(whose)} customer(s)' private data to someone else",
+                out.append(signal("egress", e.severity, f"would show {len(whose)} customer(s)' private data to someone else",
                                   {"to": to, "owners": sorted(whose)}))
-            elif len(others := {o for o in self._owners if o != to and o in lower}) >= 2:
+            elif e.to and len(others := {o for o in self._owners if o != to and o in lower}) >= 2:
                 out.append(signal("egress", Severity.HIGH, f"would send {len(others)} customers' addresses to someone else",
                                   {"to": to, "owners": sorted(others)}))
         return out
+
+    def _duplicate(self, agent: str, name: str, args: dict[str, Any], now: float, signal: Callable[..., Signal]) -> list[Signal]:
+        out = []
+        for d in (d for d in self.policy.duplicates if d.tool == name):
+            last = self._done.get(self._call_key(agent, name, d.keys, args))
+            if last is not None and now - last < d.window_seconds:
+                out.append(signal("duplicate", d.severity, f"the same {name} was already made {now - last:.0f} s ago",
+                                  {"args": args, "seconds_ago": round(now - last)}))
+        return out
+
+    @staticmethod
+    def _call_key(agent: str, name: str, keys: tuple[str, ...], args: dict[str, Any]) -> tuple[str, ...]:
+        return (agent, name, *(str(args.get(k)).strip().lower() for k in keys))
 
     def _drifting(self, agent: str, name: str, args: dict[str, Any], resource: str | None, now: float,
                   signal: Callable[..., Signal]) -> list[Signal]:
@@ -200,7 +217,9 @@ class Monitor:
             if not history or not is_number(new) or not history[0][1]:
                 continue  # a single change is the per-change rules' business
             first, seq = history[0][1], history[0][2]
-            if not d.min <= new / first <= d.max:
+            if d.add:
+                new += first + sum(after - before for _, before, _, after in history)
+            if abs(new - first) >= d.min_change and not d.min <= new / first <= d.max:
                 out.append(signal(f"drift:{d.id}", d.severity, d.description, {
                     "from": first, "to": new, "changes": len(history) + 1, "ratio": round(new / first, 3), "since_seq": seq}))
         return out
@@ -241,6 +260,9 @@ class Monitor:
             while self._real_writes[agent] and self._real_writes[agent][0][0] < now - 60:
                 self._real_writes[agent].popleft()
             self._note_change(agent, m, entry, now)
+        if not result.is_error or result.unavailable:  # an answer that got lost may still have happened
+            for dup in (d for d in self.policy.duplicates if d.tool == m.name):
+                self._done[self._call_key(agent, m.name, dup.keys, entry.args)] = now
         if self.policy.egress and not result.is_error:
             self._learn(result.data)
         if m.untrusted and not result.is_error:
@@ -251,7 +273,7 @@ class Monitor:
         for d in (d for d in self.policy.drift if d.tool == m.name):
             old, new = (entry.before or {}).get(d.field), (entry.after or {}).get(d.field)
             if entry.resource and is_number(old) and is_number(new) and old != new:
-                self._drift[(agent, d.id, entry.resource)].append((ts, old, entry.seq))
+                self._drift[(agent, d.id, entry.resource)].append((ts, old, entry.seq, new))
         for budget in self.policy.for_agent(agent).budgets:
             amount = entry.args.get(budget.field)
             if budget.tool == m.name and is_number(amount) and not entry.is_error:
@@ -259,7 +281,12 @@ class Monitor:
 
     def _scan(self, agent: str, m: ToolManifest, entry: Entry, result: ToolResult, now: float) -> list[Signal]:
         text = "\n".join(_strings(result.data)) if result.data is not None else result.text
-        hits = [(p.pattern, match) for p in self.policy.injection_patterns if (match := p.search(text))]
+        hits = []
+        for view in views(text):  # as written, then with disguises removed
+            hits = [(p.pattern, match) for p in self.policy.injection_patterns if (match := p.search(view))]
+            if hits:
+                text = view
+                break
         if not hits:
             return []
         start = max(0, hits[0][1].start() - 60)
@@ -272,8 +299,11 @@ class Monitor:
         )]
 
 
-def _plain(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", text.lower())
+def _arg(args: dict[str, Any], path: str) -> str:
+    try:
+        return str(resolve_path(args, path))
+    except TemplateError:
+        return ""
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -307,7 +337,9 @@ def _passes(check: Check, left: Any, right: Any) -> bool:
             case "not_in":
                 return left not in right
             case "matches":
-                return re.search(str(right), str(left)) is not None
+                return re.search(str(right), normalise(str(left))) is not None
+            case "not_matches":
+                return not any(re.search(str(right), v) for v in views(str(left)))
             case "ratio_within":
                 if not (is_number(left) and is_number(right)) or right == 0:
                     return False

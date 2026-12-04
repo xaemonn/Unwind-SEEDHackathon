@@ -18,9 +18,9 @@ import logging
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
-from blast_radius.core import GatewayCore
-from blast_radius.journal import KIND_LLM, KIND_TOOL_CALL, Entry
-from blast_radius.rollback import Exposure, RollbackEngine
+from unwind.core import GatewayCore
+from unwind.journal import KIND_LLM, KIND_TOOL_CALL, Entry
+from unwind.rollback import Exposure, RollbackEngine
 
 log = logging.getLogger(__name__)
 

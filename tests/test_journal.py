@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from blast_radius.journal import Journal, JournalSigner, compute_hash, canonical_json, verify_journal, _row_to_entry
+from unwind.journal import Journal, JournalSigner, compute_hash, canonical_json, verify_journal, _row_to_entry
 
 
 def _journal(tmp_path) -> tuple[Journal, JournalSigner]:

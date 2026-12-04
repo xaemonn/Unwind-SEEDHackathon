@@ -19,12 +19,12 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from blast_radius import OUT_OF_BAND
-from blast_radius.core import GatewayCore
-from blast_radius.journal import KIND_TOOL_CALL, Entry
-from blast_radius.manifest import Effect, ResourceRecipe, TemplateError, render, resolve_path
-from blast_radius.records import same_record
-from blast_radius.rollback import RollbackEngine, UndoStep
+from unwind import GATEWAY_AGENT, OUT_OF_BAND
+from unwind.core import GatewayCore
+from unwind.journal import KIND_CONTROL, KIND_TOOL_CALL, Entry
+from unwind.manifest import Effect, ResourceRecipe, TemplateError, render, resolve_path
+from unwind.records import same_record
+from unwind.rollback import RollbackEngine, UndoStep
 
 log = logging.getLogger(__name__)
 
@@ -50,8 +50,15 @@ class IntegrityWatcher:
 
     # ------------------------------------------------------------------ scanning
     async def baseline(self) -> None:
-        """Learn the current state of every tracked record. Call before agents start."""
+        """Learn the state of every tracked record. Call before agents start.
+
+        On the first run that is whatever the system holds. Later runs trust the journal instead, so a
+        change made while the gateway was not running is noticed by the first scan."""
+        covered = self.core.restore_known()
         for recipe in self.core.manifests.resources.values():
+            if recipe.type in covered:
+                self._baselined.add(recipe.type)
+                continue
             items = await self._list(recipe)
             if items is None:
                 log.warning("integrity: cannot scan %s records; out-of-band changes to them will be missed", recipe.type)
@@ -59,6 +66,8 @@ class IntegrityWatcher:
             for key, item in items:
                 self.core.known.setdefault(key, item)
             self._baselined.add(recipe.type)
+            self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
+                "action": "baseline", "type": recipe.type, "records": dict(items)})
 
     async def scan_once(self) -> list[Finding]:
         findings: list[Finding] = []
@@ -148,6 +157,9 @@ class IntegrityWatcher:
         before = self.core.known.get(resource)
         if (existed and same_record(before, snap.record, recipe.ignore_fields)) or (not existed and snap.record is None):
             return None  # a gateway write finished in between: not tampering
+        if not existed and snap.record is not None and self.core.adopt_unfinished(resource, snap.record):
+            self.core.known[resource] = snap.record
+            return None
         detected = self._clock()
         entry = self.core.journal.append(
             agent=OUT_OF_BAND, kind=KIND_TOOL_CALL, tool=DIRECT_CHANGE, effect=Effect.WRITE, resource=resource,

@@ -7,8 +7,8 @@ import json
 import httpx
 import pytest
 
-from blast_radius.journal import KIND_LLM, Journal, JournalSigner
-from blast_radius.llm_proxy import LlmConfig, LlmProxy, Provider, Target
+from unwind.journal import KIND_LLM, Journal, JournalSigner
+from unwind.llm_proxy import LlmConfig, LlmProxy, Provider, Target
 from network.agents import parse_plan
 from network.clients import _clean
 

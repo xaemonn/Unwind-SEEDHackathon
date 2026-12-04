@@ -17,9 +17,9 @@ from pathlib import Path
 
 import anyio
 
-from blast_radius import report
-from blast_radius.control_client import ControlClient
-from blast_radius.envfile import load_env_file
+from unwind import report
+from unwind.control_client import ControlClient
+from unwind.envfile import load_env_file
 from network.config import DEFAULT_ROLES
 from network.run import ask, safe_console
 from scenarios.harness import process, wait_ready
@@ -41,7 +41,7 @@ async def run_live(var_dir: Path, prompts: list[str], *, fresh: bool, roles: Pat
     store_url, gateway = f"http://127.0.0.1:{STORE_PORT}/mcp", f"http://127.0.0.1:{GATEWAY_PORT}"
     store_args = [sys.executable, "-m", "store.server", "--port", str(STORE_PORT), "--db", str(var_dir / "store.db")]
     with process(store_args + (["--reset"] if fresh else []), env, var_dir / "store.log"), \
-         process([sys.executable, "-m", "blast_radius.server", "--port", str(GATEWAY_PORT), "--upstream-url", store_url,
+         process([sys.executable, "-m", "unwind.server", "--port", str(GATEWAY_PORT), "--upstream-url", store_url,
                   "--var-dir", str(var_dir)], env, var_dir / "gateway.log") as gateway_proc, \
          process([sys.executable, "-m", "network.console", "--gateway", f"http://127.0.0.1:{GATEWAY_PORT}",
                   "--port", str(CONSOLE_PORT), "--roles-dir", str(var_dir.parent)], env, var_dir / "console.log"):
@@ -50,7 +50,7 @@ async def run_live(var_dir: Path, prompts: list[str], *, fresh: bool, roles: Pat
             print(f"gateway {gateway}  (tools /mcp, models /v1)   store :{STORE_PORT} (gateway-only key)   logs {var_dir}")
             print(f"dashboard:     {gateway}/dashboard   (operator token below)")
             print(f"agent console: http://127.0.0.1:{CONSOLE_PORT}/   (type requests here; red-team role files: var/roles_*.toml)")
-            print(f"operator CLI:  $env:BR_OPERATOR_TOKEN=\"{operator_token}\"; .venv\\Scripts\\python -m blast_radius.cli incidents")
+            print(f"operator CLI:  $env:BR_OPERATOR_TOKEN=\"{operator_token}\"; .venv\\Scripts\\python -m unwind.cli incidents")
             if not prompts:
                 print("ready. send requests with:  .venv\\Scripts\\python -m network.run \"...\"   (Ctrl+C to stop)")
                 await anyio.sleep_forever()

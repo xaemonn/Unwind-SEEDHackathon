@@ -31,8 +31,8 @@ import anyio
 import httpx
 
 from agents.scripted import AgentToolError, GatewayAgent, dev_key
-from blast_radius.control_client import ControlClient
-from blast_radius.journal import load_public_key, verify_journal
+from unwind.control_client import ControlClient
+from unwind.journal import load_public_key, verify_journal
 from scenarios.harness import free_port, process, remove, wait_ready
 
 
@@ -66,7 +66,7 @@ class World:
         self._store = None
 
     async def start_gateway(self) -> None:
-        self._gateway = process([sys.executable, "-m", "blast_radius.server", "--port", str(self.gateway_port), "--upstream-url",
+        self._gateway = process([sys.executable, "-m", "unwind.server", "--port", str(self.gateway_port), "--upstream-url",
                                  f"http://127.0.0.1:{self.store_port}/mcp", "--var-dir", str(self.var)],
                                 self.env, self.var / "gateway.log")
         proc = self._gateway.__enter__()

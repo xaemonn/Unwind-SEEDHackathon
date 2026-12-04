@@ -34,7 +34,7 @@ class ToolResult:
 
     @classmethod
     def unreachable(cls, why: str) -> ToolResult:
-        text = f"Blast Radius: the system is not reachable right now ({why}); nothing was confirmed. Try again shortly."
+        text = f"Unwind: the system is not reachable right now ({why}); nothing was confirmed. Try again shortly."
         return cls(types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=True), unavailable=True)
 
     @classmethod

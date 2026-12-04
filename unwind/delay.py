@@ -15,16 +15,16 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from blast_radius import GATEWAY_AGENT
-from blast_radius.core import CallOutcome
-from blast_radius.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, Entry
-from blast_radius.manifest import ToolManifest, render
-from blast_radius.policy import Severity
-from blast_radius.records import is_number
-from blast_radius.upstream import ToolResult
+from unwind import GATEWAY_AGENT
+from unwind.core import CallOutcome
+from unwind.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, Entry
+from unwind.manifest import ToolManifest, render
+from unwind.policy import Severity
+from unwind.records import is_number
+from unwind.upstream import ToolResult
 
 if TYPE_CHECKING:
-    from blast_radius.incidents import Incident, IncidentManager
+    from unwind.incidents import Incident, IncidentManager
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +113,7 @@ class Timers:
             try:
                 await self.send_due()
                 await self.release_quiet()
+                await self.manager.retry_due()
             except Exception:  # one bad item must never stop the clock
                 log.exception("timer pass failed")
             await asyncio.sleep(0.5)

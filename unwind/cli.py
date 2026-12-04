@@ -1,22 +1,22 @@
 """Operator CLI.
 
-    python -m blast_radius.cli issue-key <agent>            new agent key + the hash for agents.toml
-    python -m blast_radius.cli verify-journal               offline check: file + public key only
-    python -m blast_radius.cli journal [--agent A]          recent entries
-    python -m blast_radius.cli onset <agent>                first untrusted input the agent read
-    python -m blast_radius.cli rollback <agent> [--from-seq N] [--dry-run]
-    python -m blast_radius.cli recovery <agent> [--from-seq N]
-    python -m blast_radius.cli exposure <agent> [--from-seq N]
-    python -m blast_radius.cli agents                        modes: active / forked / frozen
-    python -m blast_radius.cli consistency                   is the store exactly what the surviving actions say?
-    python -m blast_radius.cli blocked | unblock <resource>  quarantined sources
-    python -m blast_radius.cli report INC-0001 [--out f.md]  incident report, every claim citing a journal entry
-    python -m blast_radius.cli cert-in INC-0001 [--out f.md] draft CERT-In report (6-hour rule, Annexure I)
-    python -m blast_radius.cli privileges [--days 30]        least privilege: granted but unused tools
-    python -m blast_radius.cli whatif candidate.toml         would this policy have caught past incidents? false alarms?
-    python -m blast_radius.cli incidents [INC-0001]          list, or one in full with its stopwatch
-    python -m blast_radius.cli confirm|release INC-0001      decide a contained incident
-    python -m blast_radius.cli freeze|reinstate <agent>
+    python -m unwind.cli issue-key <agent>            new agent key + the hash for agents.toml
+    python -m unwind.cli verify-journal               offline check: file + public key only
+    python -m unwind.cli journal [--agent A]          recent entries
+    python -m unwind.cli onset <agent>                first untrusted input the agent read
+    python -m unwind.cli rollback <agent> [--from-seq N] [--dry-run]
+    python -m unwind.cli recovery <agent> [--from-seq N]
+    python -m unwind.cli exposure <agent> [--from-seq N]
+    python -m unwind.cli agents                        modes: active / forked / frozen
+    python -m unwind.cli consistency                   is the store exactly what the surviving actions say?
+    python -m unwind.cli blocked | unblock <resource>  quarantined sources
+    python -m unwind.cli report INC-0001 [--out f.md]  incident report, every claim citing a journal entry
+    python -m unwind.cli cert-in INC-0001 [--out f.md] draft CERT-In report (6-hour rule, Annexure I)
+    python -m unwind.cli privileges [--days 30]        least privilege: granted but unused tools
+    python -m unwind.cli whatif candidate.toml         would this policy have caught past incidents? false alarms?
+    python -m unwind.cli incidents [INC-0001]          list, or one in full with its stopwatch
+    python -m unwind.cli confirm|release INC-0001      decide a contained incident
+    python -m unwind.cli freeze|reinstate <agent>
 
 Online commands use BR_GATEWAY (default http://127.0.0.1:8700) and BR_OPERATOR_TOKEN.
 """
@@ -32,14 +32,14 @@ from typing import Any
 
 import anyio
 
-from blast_radius import report
-from blast_radius.control_client import ControlClient, ControlError
-from blast_radius.identity import hash_key, new_key
-from blast_radius.journal import load_public_key, verify_journal
+from unwind import report
+from unwind.control_client import ControlClient, ControlError
+from unwind.identity import hash_key, new_key
+from unwind.journal import load_public_key, verify_journal
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="blast_radius.cli", description="Blast Radius operator CLI")
+    p = argparse.ArgumentParser(prog="unwind.cli", description="Unwind operator CLI")
     p.add_argument("--json", action="store_true", help="print raw JSON")
     sub = p.add_subparsers(dest="command", required=True)
 

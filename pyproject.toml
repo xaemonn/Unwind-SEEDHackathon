@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "blast-radius"
+name = "unwind"
 version = "0.0.1"
 description = "A gateway in front of a multi-agent system: per-agent receipts, containment and selective rollback."
 requires-python = ">=3.11"
@@ -21,17 +21,17 @@ dependencies = [
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [tool.setuptools.package-data]
-blast_radius = ["static/*.html", "static/*.css", "static/*.js"]
+unwind = ["static/*.html", "static/*.css", "static/*.js"]
 network = ["*.html", "*.toml"]
 
 [tool.setuptools.packages.find]
-include = ["blast_radius*", "store*", "agents*", "network*", "scenarios*"]
+include = ["unwind*", "store*", "agents*", "network*", "scenarios*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = ["e2e: starts the real store and gateway over HTTP (a few seconds)"]
-filterwarnings = ["error::DeprecationWarning:blast_radius.*", "error::DeprecationWarning:agents.*", "error::DeprecationWarning:scenarios.*"]
+filterwarnings = ["error::DeprecationWarning:unwind.*", "error::DeprecationWarning:agents.*", "error::DeprecationWarning:scenarios.*"]
 
 [tool.ruff]
 line-length = 140

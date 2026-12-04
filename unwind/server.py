@@ -3,7 +3,7 @@
     agents    ->  POST /mcp            (Authorization: Bearer <agent key>)
     operators ->  /control/...         (X-Operator-Token: <BR_OPERATOR_TOKEN>)
 
-Run: python -m blast_radius.server --upstream-url http://127.0.0.1:8701/mcp
+Run: python -m unwind.server --upstream-url http://127.0.0.1:8701/mcp
 """
 
 from __future__ import annotations
@@ -35,27 +35,27 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
-from blast_radius.compliance import cert_in_draft, deadline, privilege_review
-from blast_radius import OUT_OF_BAND
-from blast_radius.config import Settings
-from blast_radius.envfile import load_env_file
-from blast_radius.core import GatewayCore
-from blast_radius.identity import AgentRegistry
-from blast_radius.incident_report import render as render_report
-from blast_radius.incidents import AgentMode, IncidentError, IncidentManager
-from blast_radius.integrity import IntegrityWatcher
-from blast_radius.journal import Journal, JournalSigner, key_fingerprint, public_path, verify_journal
-from blast_radius.llm_proxy import LlmConfig, LlmProxy
-from blast_radius.manifest import ManifestSet
-from blast_radius.monitor import Monitor
-from blast_radius.policy import Policy
-from blast_radius.repair import Repairer
-from blast_radius.rollback import RollbackEngine
-from blast_radius.toolpin import ToolPins
-from blast_radius.whatif import replay as whatif_replay
-from blast_radius.upstream import ReconnectingUpstream
+from unwind.compliance import cert_in_draft, deadline, privilege_review
+from unwind import OUT_OF_BAND
+from unwind.config import Settings
+from unwind.envfile import load_env_file
+from unwind.core import GatewayCore
+from unwind.identity import AgentRegistry
+from unwind.incident_report import render as render_report
+from unwind.incidents import AgentMode, IncidentError, IncidentManager
+from unwind.integrity import IntegrityWatcher
+from unwind.journal import Journal, JournalSigner, key_fingerprint, public_path, verify_journal
+from unwind.llm_proxy import LlmConfig, LlmProxy
+from unwind.manifest import ManifestSet
+from unwind.monitor import Monitor
+from unwind.policy import Policy
+from unwind.repair import Repairer
+from unwind.rollback import RollbackEngine
+from unwind.toolpin import ToolPins
+from unwind.whatif import replay as whatif_replay
+from unwind.upstream import ReconnectingUpstream
 
-log = logging.getLogger("blast_radius")
+log = logging.getLogger("unwind")
 
 DASHBOARD = Path(__file__).with_name("static") / "dashboard.html"
 HOME = Path(__file__).with_name("static") / "home.html"
@@ -114,7 +114,7 @@ def create_app(settings: Settings) -> Starlette:
         return services["incidents"]
 
     # ------------------------------------------------------------------ MCP endpoint for agents
-    mcp_server: Server = Server("blast-radius-gateway")
+    mcp_server: Server = Server("unwind-gateway")
 
     def calling_agent() -> str:
         request = mcp_server.request_context.request
@@ -296,7 +296,7 @@ def create_app(settings: Settings) -> Starlette:
             z.writestr("VERIFY.txt", (
                 f"Evidence for {iid}. Contains the full journal, including customer records agents read: handle it as private.\n\n"
                 "Check every entry's hash and signature:\n"
-                "  python -m blast_radius.cli verify-journal --journal journal.db --public-key public_key.pem\n\n"
+                "  python -m unwind.cli verify-journal --journal journal.db --public-key public_key.pem\n\n"
                 f"Key fingerprint: {key_fingerprint(journal.public_key)}\n"
                 "Compare the fingerprint with one obtained another way: a forged bundle could carry its own key.\n"))
         return Response(out.getvalue(), media_type="application/zip",
@@ -439,7 +439,7 @@ def create_app(settings: Settings) -> Starlette:
         if isinstance(agent, JSONResponse):
             return agent
         routes = sorted(llm_config.routes) if llm_config else []
-        return JSONResponse({"object": "list", "data": [{"id": r, "object": "model", "owned_by": "blast-radius"} for r in routes]})
+        return JSONResponse({"object": "list", "data": [{"id": r, "object": "model", "owned_by": "unwind"} for r in routes]})
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
@@ -523,7 +523,7 @@ class _BadRequest(ValueError):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Blast Radius gateway.")
+    parser = argparse.ArgumentParser(description="Unwind gateway.")
     parser.add_argument("--host")
     parser.add_argument("--port", type=int)
     parser.add_argument("--upstream-url")

@@ -1,7 +1,7 @@
-Title: Blast Radius: Contain a Rogue Agent on the First Hint, Undo Only Its Damage
+Title: Unwind: Contain a Rogue Agent on the First Hint, Undo Only Its Damage
 
 Abstract:
-Picture five AI agents running an online store. One reads a supplier invoice with a hidden line telling it to refund every large order to an outside account, and it obeys. Nobody can say which agent did it, what it touched, or how to undo it without losing the other agents' correct work. Blast Radius is a gateway in front of any multi-agent system that answers those questions. Its core idea is that a false alarm should cost nothing. A suspect agent is not shut off; it is moved into a sandbox copy of the world while the rest keep working, so the monitor can act on the first hint. The gateway then reverses that agent's damage record by record, repairs healthy work that used the bad data, and blocks the poisoned invoice itself so the attack cannot strike twice. Sub-theme: The Kill Switch.
+Picture five AI agents running an online store. One reads a supplier invoice with a hidden line telling it to refund every large order to an outside account, and it obeys. Nobody can say which agent did it, what it touched, or how to undo it without losing the other agents' correct work. Unwind is a gateway in front of any multi-agent system that answers those questions. Its core idea is that a false alarm should cost nothing. A suspect agent is not shut off; it is moved into a sandbox copy of the world while the rest keep working, so the monitor can act on the first hint. The gateway then reverses that agent's damage record by record, repairs healthy work that used the bad data, and blocks the poisoned invoice itself so the attack cannot strike twice. Sub-theme: The Kill Switch.
 
 Introduction:
 When an agent goes wrong today, the usual fix is to stop everything, restore last night's backup and redo the day, losing every healthy agent's work. Vendors now sell kill switches, but stopping an agent is not cleaning up after it.
@@ -47,6 +47,6 @@ Expected Outcomes:
 - An incident report in which every claim links to a journal entry.
 
 Conclusion:
-Any agent can be stopped by pulling the plug. The hard part is stopping just one, cleaning up after it and leaving everyone else's work alone. Blast Radius makes a wrong guess cheap, so it can move first, and it keeps receipts before anything goes wrong, so undoing is a lookup, not a guess. It assumes agents reach the world only through the gateway, and actions that have left the system can be compensated, not erased; we will show both limits openly.
+Any agent can be stopped by pulling the plug. The hard part is stopping just one, cleaning up after it and leaving everyone else's work alone. Unwind makes a wrong guess cheap, so it can move first, and it keeps receipts before anything goes wrong, so undoing is a lookup, not a guess. It assumes agents reach the world only through the gateway, and actions that have left the system can be compensated, not erased; we will show both limits openly.
 
 Keywords: Agent Safety, Multi-Agent Systems, Model Context Protocol, Selective Rollback, Prompt Injection, Record and Replay, SEED Hackathon 2026.

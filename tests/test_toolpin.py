@@ -6,10 +6,10 @@ from typing import Any
 
 import pytest
 
-from blast_radius import OUT_OF_BAND
-from blast_radius.incidents import Status
-from blast_radius.policy import Policy
-from blast_radius.toolpin import ToolPins
+from unwind import OUT_OF_BAND
+from unwind.incidents import Status
+from unwind.policy import Policy
+from unwind.toolpin import ToolPins
 from tests.support import POLICY, gateway_stack
 
 pytestmark = pytest.mark.anyio

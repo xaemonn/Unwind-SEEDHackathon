@@ -18,8 +18,8 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from blast_radius.records import changed_fields
-from blast_radius.report import value
+from unwind.records import changed_fields
+from unwind.report import value
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 REPORTING_WINDOW = timedelta(hours=6)
@@ -91,7 +91,7 @@ def cert_in_draft(
     lines = [
         f"# Draft report to CERT-In: incident {incident['id']}",
         "",
-        "Prepared automatically by the Blast Radius gateway from its signed journal. Review, complete the [bracketed] "
+        "Prepared automatically by the Unwind gateway from its signed journal. Review, complete the [bracketed] "
         "fields and send to incident@cert-in.org.in (or the CERT-In portal). Under the Directions an initial report "
         "with the information available is acceptable; details can follow.",
         "",
@@ -124,7 +124,7 @@ def cert_in_draft(
         "",
         "## 4. Affected systems and data",
         "",
-        f"- System: e-commerce store backend, reached by AI agents only through the Blast Radius gateway. "
+        f"- System: e-commerce store backend, reached by AI agents only through the Unwind gateway. "
         f"Agent involved: `{incident['agent']}`.",
         f"- Records involved: {', '.join(f'`{r}`' for r in affected) or 'none'}",
         "",
@@ -181,7 +181,7 @@ def cert_in_draft(
         f"deleted (the Directions require at least {LOG_RETENTION_DAYS} days).",
         "- Timestamps are taken from the gateway host's clock; the Directions require synchronisation with NIC/NPL NTP "
         "servers [confirm the host's NTP source].",
-        f"- The full incident report (`blast_radius.cli report {incident['id']}`) cites the journal entry behind each statement.",
+        f"- The full incident report (`unwind.cli report {incident['id']}`) cites the journal entry behind each statement.",
         "",
         f"_Draft generated {_ist(now)}._",
     ]

@@ -8,10 +8,10 @@ from collections import deque
 import httpx
 import pytest
 
-from blast_radius.incidents import Status
-from blast_radius.journal import KIND_TOOL_CALL
-from blast_radius.llm_proxy import LlmConfig, LlmProxy, Provider, Target
-from blast_radius.repair import Repairer
+from unwind.incidents import Status
+from unwind.journal import KIND_TOOL_CALL
+from unwind.llm_proxy import LlmConfig, LlmProxy, Provider, Target
+from unwind.repair import Repairer
 from tests.support import Stack, gateway_stack
 
 pytestmark = pytest.mark.anyio

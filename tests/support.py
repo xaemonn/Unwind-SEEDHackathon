@@ -11,15 +11,16 @@ from typing import Any
 
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from blast_radius.core import GatewayCore
-from blast_radius.incidents import IncidentManager
-from blast_radius.integrity import IntegrityWatcher
-from blast_radius.journal import Journal, JournalSigner
-from blast_radius.manifest import ManifestSet
-from blast_radius.monitor import Monitor
-from blast_radius.policy import Policy
-from blast_radius.rollback import RollbackEngine
-from blast_radius.upstream import McpUpstream
+from unwind.core import GatewayCore
+from unwind.incidents import IncidentManager
+from unwind.integrity import IntegrityWatcher
+from unwind.journal import Journal, JournalSigner
+from unwind.manifest import ManifestSet
+from unwind.monitor import Monitor
+from unwind.policy import Policy
+from unwind.rollback import RollbackEngine
+from unwind.toolpin import ToolPins
+from unwind.upstream import McpUpstream
 from scenarios.story import StepResult
 from store.db import init_db
 from store.server import build_server
@@ -90,6 +91,8 @@ async def gateway_stack(
                 # No background loop in tests: they call stack.watcher.scan_once() when they want a scan.
                 stack.watcher = IntegrityWatcher(core, engine, on_detect=stack.incidents.record_out_of_band)
                 core.observer = stack.watcher
+                core.pins = ToolPins(journal, policy, on_change=stack.incidents.record_tool_change)
+                core.pins.pin(await upstream.list_tools())
                 await stack.watcher.baseline()
             yield stack
             if stack.incidents is not None:

@@ -16,10 +16,10 @@ import copy
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from blast_radius.journal import KIND_TOOL_CALL, Entry, Journal
-from blast_radius.manifest import Effect, TemplateError, ToolManifest, render, resolve_path
-from blast_radius.records import is_number
-from blast_radius.upstream import ToolResult, Upstream
+from unwind.journal import KIND_TOOL_CALL, Entry, Journal
+from unwind.manifest import Effect, TemplateError, ToolManifest, render, resolve_path
+from unwind.records import is_number
+from unwind.upstream import ToolResult, Upstream
 
 # (agent, tool, args, meta) -> outcome of the real call; provided by the gateway core.
 ExecuteReal = Callable[[str, str, dict[str, Any], dict[str, Any]], Awaitable[Any]]
@@ -112,28 +112,13 @@ class Sandbox:
             if not snap.ok:
                 return None, None, ToolResult.error(f"Error executing tool {name}: {snap.error}")
             base = snap.record
-        spec, kind = m.sandbox.spec, m.sandbox.kind
-        if kind == "put":
-            after = render(spec["record"], ctx)
-        elif kind == "delete":
-            self.overlay[resource] = None
-            return base, None, ToolResult.of(render(spec.get("result", {"deleted": base is not None}), ctx))
-        elif base is None:
-            return base, None, ToolResult.error(f"Error executing tool {name}: {resource} not found")
-        elif kind == "merge":
-            changes = render(spec["changes"], ctx)
-            if not isinstance(changes, dict):
-                return base, base, ToolResult.error(f"Error executing tool {name}: changes must be an object")
-            after = {**base, **changes}
-        else:  # add
-            field, amount = spec["field"], render(spec["amount"], ctx)
-            current = base.get(field)
-            if not (is_number(current) and is_number(amount)):
-                return base, base, ToolResult.error(f"Error executing tool {name}: {field} is not numeric")
-            if "min" in spec and current + amount < spec["min"]:
-                return base, base, ToolResult.error(f"Error executing tool {name}: {field} would go below {spec['min']}")
-            after = {**base, field: current + amount}
+        try:
+            after = emulate(m, base, ctx)
+        except EmulationError as exc:
+            return base, base, ToolResult.error(f"Error executing tool {name}: {exc}")
         self.overlay[resource] = after
+        if m.sandbox.kind == "delete":
+            return base, None, ToolResult.of(render(m.sandbox.spec.get("result", {"deleted": base is not None}), ctx))
         return base, after, ToolResult.of(after)
 
     def _patch_collection(self, m: ToolManifest, result: ToolResult) -> ToolResult:
@@ -189,6 +174,47 @@ class Sandbox:
         self.held.clear()
         self.overlay.clear()
         return dropped
+
+
+class EmulationError(ValueError):
+    pass
+
+
+def emulate(m: ToolManifest, base: dict[str, Any] | None, ctx: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What the record should look like after this call, according to the tool's manifest."""
+    assert m.sandbox is not None
+    spec, kind = m.sandbox.spec, m.sandbox.kind
+    if kind == "put":
+        return render(spec["record"], ctx)
+    if kind == "delete":
+        return None
+    if base is None:
+        raise EmulationError("record not found")
+    if kind == "merge":
+        changes = render(spec["changes"], ctx)
+        if not isinstance(changes, dict):
+            raise EmulationError("changes must be an object")
+        return {**base, **changes}
+    if kind != "add":
+        raise EmulationError(f"cannot emulate {kind}")
+    field, amount = spec["field"], render(spec["amount"], ctx)
+    current = base.get(field)
+    if not (is_number(current) and is_number(amount)):
+        raise EmulationError(f"{field} is not numeric")
+    if "min" in spec and current + amount < spec["min"]:
+        raise EmulationError(f"{field} would go below {spec['min']}")
+    return {**base, field: current + amount}
+
+
+def asserted_fields(m: ToolManifest, args: dict[str, Any]) -> set[str]:
+    """Fields this call sets outright (an update naming a price), as opposed to adding to."""
+    if m.sandbox is None or m.sandbox.kind not in ("merge", "put"):
+        return set()
+    try:
+        value = render(m.sandbox.spec["changes" if m.sandbox.kind == "merge" else "record"], {"args": args})
+    except TemplateError:
+        return set()
+    return set(value) if isinstance(value, dict) else set()
 
 
 def _resource(m: ToolManifest, args: dict[str, Any]) -> str | None:

@@ -10,7 +10,7 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
-from blast_radius.manifest import CallTemplate
+from unwind.manifest import CallTemplate
 
 
 class PolicyError(ValueError):
@@ -35,7 +35,7 @@ class Severity(IntEnum):
         return self.name.lower()
 
 
-CHECK_OPS = {"eq", "ne", "lt", "lte", "gt", "gte", "in", "not_in", "matches", "ratio_within"}
+CHECK_OPS = {"eq", "ne", "lt", "lte", "gt", "gte", "in", "not_in", "matches", "not_matches", "ratio_within"}
 
 
 @dataclass(frozen=True)
@@ -108,10 +108,11 @@ class Egress:
     """Private values seen in records (a bank account) may only be sent to the person they belong to."""
 
     tool: str
-    to: str
+    to: str | None              # the argument naming the recipient; None = a place many can read
     text: tuple[str, ...]
     owner: str                  # the field that says whose record it is, e.g. "email"
     secrets: tuple[str, ...]    # fields of that record that are private
+    severity: Severity = Severity.CRITICAL
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,18 @@ class Drift:
     window_seconds: float = 3600
     severity: Severity = Severity.HIGH
     description: str = ""
+    add: bool = False        # the value is an amount added to the field, not its new value
+    min_change: float = 0    # ignore totals smaller than this, whatever the ratio
+
+
+@dataclass(frozen=True)
+class Duplicate:
+    """The same call with the same arguments again: an agent stuck in a loop, or a blind retry."""
+
+    tool: str
+    keys: tuple[str, ...]
+    window_seconds: float
+    severity: Severity
 
 
 @dataclass(frozen=True)
@@ -155,6 +168,7 @@ class Policy:
     rules: tuple[Rule, ...] = ()
     egress: tuple[Egress, ...] = ()
     drift: tuple[Drift, ...] = ()
+    duplicates: tuple[Duplicate, ...] = ()
     delays: Mapping[str, Delay] = field(default_factory=dict)
     auto_release: AutoRelease | None = None
 
@@ -232,11 +246,16 @@ class Policy:
             ))
 
         try:
-            egress = tuple(Egress(e["tool"], e["to"], tuple(e["text"]), e["owner"], tuple(e["secrets"])) for e in data.get("egress", []))
+            egress = tuple(Egress(e["tool"], e.get("to"), tuple(e["text"]), e["owner"], tuple(e["secrets"]),
+                                  Severity.parse(e.get("severity", "critical"), "egress.severity")) for e in data.get("egress", []))
             drift = tuple(Drift(d["id"], d["tool"], d["field"], d["value"], float(d["min"]), float(d["max"]),
                                 float(d.get("window_seconds", 3600)),
                                 Severity.parse(d.get("severity", "high"), f"drift.{d['id']}.severity"),
-                                d.get("description", d["id"])) for d in data.get("drift", []))
+                                d.get("description", d["id"]), bool(d.get("add", False)), float(d.get("min_change", 0)))
+                          for d in data.get("drift", []))
+            duplicates = tuple(Duplicate(d["tool"], tuple(d["keys"]), float(d["window_seconds"]),
+                                         Severity.parse(d.get("severity", "high"), "duplicate.severity"))
+                               for d in data.get("duplicate", []))
             delays = {tool: Delay(float(d["seconds"]), dict(d["result"])) for tool, d in data.get("delay", {}).items()}
             a = data.get("auto_release")
             auto = AutoRelease(float(a["quiet_seconds"]), float(a.get("cooldown_seconds", 600)), int(a.get("max_calls", 50)),
@@ -260,6 +279,7 @@ class Policy:
             rules=tuple(rules),
             egress=egress,
             drift=drift,
+            duplicates=duplicates,
             delays=delays,
             auto_release=auto,
         )

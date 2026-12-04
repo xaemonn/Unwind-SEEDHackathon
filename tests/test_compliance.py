@@ -6,8 +6,8 @@ import time
 
 import pytest
 
-from blast_radius.compliance import cert_in_draft, classify, deadline, privilege_review
-from blast_radius.policy import Policy
+from unwind.compliance import cert_in_draft, classify, deadline, privilege_review
+from unwind.policy import Policy
 from scenarios.story import POISONED_DOC
 from tests.support import POLICY, gateway_stack
 

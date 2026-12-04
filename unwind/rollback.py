@@ -11,15 +11,16 @@ Three operations, all driven by the journal:
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
-from blast_radius import GATEWAY_AGENT
-from blast_radius.core import GatewayCore
-from blast_radius.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO, Entry
-from blast_radius.manifest import CallTemplate, Effect, ResourceRecipe, TemplateError, ToolManifest, UndoKind, render
-from blast_radius.records import changed_fields, is_number, same_record
+from unwind import GATEWAY_AGENT
+from unwind.core import GatewayCore
+from unwind.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO, Entry
+from unwind.manifest import CallTemplate, Effect, ResourceRecipe, TemplateError, ToolManifest, UndoKind, render
+from unwind.records import changed_fields, is_number, same_record
+from unwind.sandbox import EmulationError, asserted_fields, emulate
 
 
 class StepAction(StrEnum):
@@ -60,6 +61,7 @@ class UndoStep:
     undo_seqs: list[int] = field(default_factory=list)
     decision_seq: int | None = None
     error: str | None = None
+    values: dict[str, Any] = field(default_factory=dict)  # the fields it puts back
 
     @property
     def needs_person(self) -> bool:
@@ -173,7 +175,8 @@ class RollbackEngine:
         if not dry_run:
             report.started_seq = self.journal.append(
                 agent=GATEWAY_AGENT, kind=KIND_CONTROL,
-                meta={"action": "rollback_started", "target_agent": agent, "from_seq": from_seq},
+                meta={"action": "rollback_started", "target_agent": agent, "from_seq": from_seq,
+                      **({"only": sorted(only)} if only is not None else {})},
             ).seq
 
         for intent in self._incomplete_intents(agent, from_seq):
@@ -183,9 +186,10 @@ class RollbackEngine:
             ))
 
         undone = self._undone_map()
+        bad = self._condemned((agent, from_seq, only))
         simulated: dict[str, dict[str, Any] | None] = {}  # dry run: records as they would be after earlier steps
         for entry in reversed([e for e in self.targets(agent, from_seq) if only is None or e.seq in only]):
-            step = await self._undo_one(entry, undone, dry_run, simulated)
+            step = await self._undo_one(entry, undone, dry_run, simulated, bad)
             if not dry_run and step.needs_person:
                 step.decision_seq = self.journal.append(
                     agent=GATEWAY_AGENT, kind=KIND_CONTROL, tool=entry.tool, resource=entry.resource,
@@ -193,6 +197,8 @@ class RollbackEngine:
                           "detail": step.detail, "error": step.error,
                           "conflicts": [asdict(c) for c in step.conflicts]},
                 ).seq
+            report.steps.append(step)
+        for step in await self._converge(agent, from_seq, only, bad, dry_run, simulated):
             report.steps.append(step)
 
         if not dry_run:
@@ -204,7 +210,7 @@ class RollbackEngine:
         return report
 
     async def _undo_one(
-        self, e: Entry, undone: dict[int, int], dry_run: bool, simulated: dict[str, dict[str, Any] | None]
+        self, e: Entry, undone: dict[int, int], dry_run: bool, simulated: dict[str, dict[str, Any] | None], bad: set[int],
     ) -> UndoStep:
         m = self.manifests.get(e.tool or "")
         base = {"target_seq": e.seq, "tool": e.tool or "", "resource": e.resource}
@@ -219,6 +225,11 @@ class RollbackEngine:
             return UndoStep(**base, action=StepAction.MANUAL, detail="no manifest for this tool, so the gateway cannot reverse it")
         if m.undo.kind is UndoKind.NONE:
             return UndoStep(**base, action=StepAction.IRREVERSIBLE, detail=m.undo.reason or "cannot be undone")
+
+        if m.undo.kind is UndoKind.INVERSE and any(
+                u.meta.get("undoes") == e.seq and u.is_error and u.meta.get("after_snapshot_error")
+                for u in self.journal.entries(kinds=[KIND_UNDO])):
+            return UndoStep(**base, action=StepAction.MANUAL, detail="an earlier undo got no answer: trying again could undo it twice")
 
         ctx = self._ctx(e)
         if m.undo.kind in (UndoKind.INVERSE, UndoKind.COMPENSATE):
@@ -244,7 +255,7 @@ class RollbackEngine:
             current = await self._current(e, m, simulated)
             if isinstance(current, UndoStep):
                 return current
-            step = self._decide_restore(e, m, current)
+            step = self._decide_restore(e, m, current, bad)
             if step.action in (StepAction.RESTORE, StepAction.DELETE_CREATED):
                 simulated[e.resource] = self._apply_restore(e, step, current)
             return step
@@ -252,24 +263,34 @@ class RollbackEngine:
             snap = await self.core.snapshot(m, e.args)
             if not snap.ok:
                 return UndoStep(**base, action=StepAction.MANUAL, detail=f"cannot read the record now: {snap.error}")
-            step = self._decide_restore(e, m, snap.record)
+            step = self._decide_restore(e, m, snap.record, bad)
             if step.action in (StepAction.RESTORE, StepAction.DELETE_CREATED):
                 await self._execute(step, e, locked=True)
             return step
 
-    def _decide_restore(self, e: Entry, m: ToolManifest, current: dict[str, Any] | None) -> UndoStep:
+    def _decide_restore(self, e: Entry, m: ToolManifest, current: dict[str, Any] | None, bad: set[int]) -> UndoStep:
         base = {"target_seq": e.seq, "tool": e.tool or "", "resource": e.resource}
         ignore = m.ignore_fields
         before, after = e.before, e.after
         assert m.undo is not None and m.undo.call is not None
 
         if after is None and e.meta.get("after_snapshot_error"):
+            # The answer was lost. If the record is untouched it never landed; if it looks as asked, it did.
+            if before is not None and same_record(current, before, ignore):
+                return UndoStep(**base, action=StepAction.ALREADY_REVERTED, detail="the call never landed")
+            try:
+                expected = emulate(m, before, {"args": e.args})
+            except (AssertionError, EmulationError, TemplateError):
+                expected = None
+            if expected is not None and same_record(current, expected, ignore):
+                after = expected
+        if after is None and e.meta.get("after_snapshot_error"):
             return UndoStep(**base, action=StepAction.MANUAL, detail="no after-image was captured, so the change cannot be checked safely")
 
         if before is None:  # this agent created the record
             if current is None:
                 return UndoStep(**base, action=StepAction.ALREADY_REVERTED, detail="the record it created is already gone")
-            if not same_record(current, after, ignore):
+            if not same_record(current, after, ignore) and not self._only_bad_since(e, bad):
                 return UndoStep(**base, action=StepAction.CONFLICT,
                                 detail="others changed the record this agent created; kept as is",
                                 conflicts=self._conflicts_for(e, changed_fields(after, current, ignore), current))
@@ -289,9 +310,16 @@ class RollbackEngine:
                 return UndoStep(**base, action=StepAction.CONFLICT, detail="someone else deleted the record since")
             revert = {}
             for f in changed_fields(before, after, ignore):
-                if current.get(f) == after.get(f):
-                    revert[f] = before.get(f)        # still the bad value: put it back
-                elif current.get(f) != before.get(f):  # changed again by someone else: a person decides
+                writer, good = self._standing(e, f, bad)
+                if writer is not None:  # a healthy agent set it since: its value stays, a person decides
+                    if current.get(f) != good and self._is_bad_value(e, f, current.get(f), bad):
+                        revert[f] = good
+                    elif current.get(f) != before.get(f):
+                        conflicts.extend(self._conflicts_for(e, [f], current))
+                elif current.get(f) == after.get(f) or self._is_bad_value(e, f, current.get(f), bad):
+                    if current.get(f) != good:
+                        revert[f] = good             # a bad value: put back the last good one
+                elif current.get(f) != good:         # nobody in the journal wrote this
                     conflicts.extend(self._conflicts_for(e, [f], current))
             if not revert and not conflicts:
                 return UndoStep(**base, action=StepAction.ALREADY_REVERTED, detail="the fields already hold their earlier values")
@@ -306,17 +334,123 @@ class RollbackEngine:
         detail = "put back " + ", ".join(f"{k}={v!r}" for k, v in sorted(revert.items()))
         if conflicts:
             detail += f"; kept {len(conflicts)} field(s) changed later by others"
-        return UndoStep(**base, action=StepAction.RESTORE, detail=detail, calls=[{"tool": tool, "args": args}], conflicts=conflicts)
+        return UndoStep(**base, action=StepAction.RESTORE, detail=detail, calls=[{"tool": tool, "args": args}], conflicts=conflicts,
+                        values=revert)
+
+    async def _converge(self, agent: str, from_seq: int, only: set[int] | None, bad: set[int], dry_run: bool,
+                        simulated: dict[str, dict[str, Any] | None]) -> list[UndoStep]:
+        """Undoing step by step can end one step short when good and bad changes to a record are interleaved.
+        So finish by comparing each record with its history replayed without the bad actions, and close the gap."""
+        targets: dict[str, Entry] = {}
+        for e in self.targets(agent, from_seq):
+            if e.resource and e.effect == Effect.WRITE and not e.meta.get("out_of_band") and (only is None or e.seq in only):
+                targets[e.resource] = e
+        steps = []
+        for resource, e in targets.items():
+            recipe = self.manifests.recipe_for(resource)
+            if recipe is None:
+                continue
+            key = recipe.parse(resource) or {}
+            async with self.core.lock_for(resource):
+                if dry_run and resource in simulated:
+                    current = simulated[resource]
+                else:
+                    snap = await self.core.read_record(recipe.snapshot, {"key": key})
+                    if not snap.ok or not same_record(snap.record, self.core.known.get(resource, snap.record), recipe.ignore_fields):
+                        continue  # unreadable, or changed by nobody we know: the recovery check will say so
+                    current = snap.record
+                history = [w for w in self.journal.entries(resource=resource, kinds=[KIND_TOOL_CALL]) if self._counts(w)]
+                if any(w.meta.get("after_snapshot_error") for w in history):
+                    continue  # part of the history is unknown
+                expected, _ = self._counterfactual(history, "", 0, bad)
+                if expected is not None and current is not None:
+                    expected = {**current, **expected}
+                if same_record(expected, current, recipe.ignore_fields):
+                    continue
+                gap = replace(e, before=expected, after=current)
+                try:
+                    step = self._decide_out_of_band(gap, recipe, key, current)
+                except TemplateError as exc:
+                    step = UndoStep(e.seq, e.tool or "", resource, StepAction.MANUAL, f"cannot build the repair call: {exc}")
+                for call in step.calls:
+                    call.pop("neutralise", None)
+                if step.calls:
+                    what = step.detail if expected is not None else "remove a record only bad actions left behind"
+                    step.detail = f"final check: {what}"
+                if not dry_run and step.calls:
+                    await self._execute(step, e, locked=True)
+                steps.append(step)
+        return steps
+
+    @staticmethod
+    def _counts(w: Entry) -> bool:
+        """Part of a record's real history: it changed the record, or set it to what it already was."""
+        return w.effect == Effect.WRITE and bool(w.meta.get("changed") or (
+            not w.is_error and not w.meta.get("sandboxed") and "intent" in w.meta))
+
+    # ------------------------------------------------------------------ whose value is it?
+    def _condemned(self, current: tuple[str, int, set[int] | None] | None = None) -> set[int]:
+        """Entries that are, or are being, rolled back: their values must never be put back as "the earlier value"."""
+        runs = [(c.meta["target_agent"], c.meta["from_seq"], c.meta.get("only"), c.seq)
+                for c in self.journal.entries(kinds=[KIND_CONTROL]) if c.meta.get("action") == "rollback_started"]
+        if current is not None:
+            runs.append((*current, None))
+        bad = set(self._undone_map())
+        for e in self.journal.entries(kinds=[KIND_TOOL_CALL]):
+            if any(e.agent == agent and (e.seq in only if only is not None else e.seq >= start) and (end is None or e.seq < end)
+                   for agent, start, only, end in runs):
+                bad.add(e.seq)
+        return bad
+
+    def condemned(self) -> set[int]:
+        return self._condemned()
+
+    def _writes(self, resource: str | None, f: str, since: int) -> list[Entry]:
+        """Calls since then that set this field, including those that set it to the value it already had."""
+        out = []
+        for w in self.journal.entries(resource=resource, kinds=[KIND_TOOL_CALL], since_seq=since):
+            if w.effect != Effect.WRITE or w.is_error and not w.meta.get("changed") or w.meta.get("sandboxed"):
+                continue
+            m = self.manifests.get(w.tool or "")
+            if f in changed_fields(w.before, w.after, m.ignore_fields) or (
+                    w.after is not None and not w.meta.get("out_of_band") and f in asserted_fields(m, w.args)):
+                out.append(w)
+        return out
+
+    def _standing(self, e: Entry, f: str, bad: set[int]) -> tuple[Entry | None, Any]:
+        """The healthy agent that set this field after ``e`` (if any), and the last good value it had."""
+        good = (e.before or {}).get(f)
+        history = self._writes(e.resource, f, 1)
+        if any(w.before is None or w.after is None for w in history if w.seq != e.seq):
+            history = [w for w in history if w.seq > e.seq]  # created or deleted along the way: only trust what came later
+        elif history:
+            good = (history[0].before or {}).get(f)
+        writer = None
+        for w in history:
+            if w.seq in bad or w.seq == e.seq or w.after is None:
+                continue
+            good = w.after.get(f)
+            if w.seq > e.seq:
+                writer = w
+        return writer, good
+
+    def _is_bad_value(self, e: Entry, f: str, value: Any, bad: set[int]) -> bool:
+        return any(w.seq in bad and w.after is not None and w.after.get(f) == value for w in self._writes(e.resource, f, 1))
+
+    def _only_bad_since(self, e: Entry, bad: set[int]) -> bool:
+        return all(w.seq in bad for w in self.journal.entries(resource=e.resource, kinds=[KIND_TOOL_CALL], since_seq=e.seq + 1)
+                   if w.meta.get("changed"))
 
     def _conflicts_for(self, e: Entry, fields: list[str], current: dict[str, Any]) -> list[FieldConflict]:
         later = [
             w for w in self.journal.entries(resource=e.resource, kinds=[KIND_TOOL_CALL], since_seq=e.seq + 1)
-            if w.agent != e.agent and w.meta.get("changed")
+            if w.agent != e.agent and self._counts(w)
         ]
         out = []
         for f in fields:
             writers = [{"seq": w.seq, "agent": w.agent} for w in later
-                       if f in changed_fields(w.before, w.after, self.manifests.get(w.tool or "").ignore_fields)]
+                       if f in changed_fields(w.before, w.after, self.manifests.get(w.tool or "").ignore_fields)
+                       or (f in asserted_fields(self.manifests.get(w.tool or ""), w.args))]
             out.append(FieldConflict(f, (e.before or {}).get(f), (e.after or {}).get(f), current.get(f), writers))
         return out
 
@@ -449,13 +583,14 @@ class RollbackEngine:
         """``resources`` limits the check to the records an incident touched; None checks the whole store."""
         report = RecoveryReport(agent=agent, from_seq=from_seq)
         calls = self.journal.entries(kinds=[KIND_TOOL_CALL])
-        undone = set(self._undone_map())  # earlier incidents' reversed actions are not part of the expected world
+        undone = self._condemned()  # earlier incidents' reversed actions are not part of the expected world
 
         # Records: live state must equal the journal replayed without the agent's actions.
         by_resource: dict[str, list[Entry]] = {}
         for e in calls:
-            if e.effect == Effect.WRITE and e.meta.get("changed") and e.resource:
+            if e.resource and self._counts(e):
                 by_resource.setdefault(e.resource, []).append(e)
+        by_resource = {r: es for r, es in by_resource.items() if any(e.meta.get("changed") for e in es)}
         neutralised: dict[str, int] = {}
         for u in self.journal.entries(kinds=[KIND_UNDO]):
             target = self.journal.get(u.meta["undoes"]) if u.meta.get("neutralise") and not u.is_error else None
@@ -576,6 +711,8 @@ class RollbackEngine:
         for e in entries:
             m = self.manifests.get(e.tool or "")
             fields = changed_fields(e.before, e.after, m.ignore_fields)
+            if e.after is not None and not e.meta.get("out_of_band"):
+                fields = sorted({*fields, *(asserted_fields(m, e.args) & set(e.after))})
             if (e.agent == agent and e.seq >= from_seq) or e.seq in (undone or ()):
                 for f in fields:
                     owners.setdefault(f, (f"value from before {e.agent}'s change", e.seq))
@@ -607,7 +744,7 @@ class RollbackEngine:
         return {
             e.meta["undoes"]: e.seq
             for e in self.journal.entries(kinds=[KIND_UNDO])
-            if "undoes" in e.meta and not e.is_error
+            if "undoes" in e.meta and (not e.is_error or (e.meta.get("changed") and e.after is not None))
         }
 
     @staticmethod
@@ -642,8 +779,4 @@ class RollbackEngine:
         if step.action is StepAction.DELETE_CREATED:
             return None
         restored = dict(current or {})
-        conflicted = {c.field for c in step.conflicts}
-        for f in changed_fields(e.before, e.after):
-            if f not in conflicted and e.before is not None and f in e.before:
-                restored[f] = e.before[f]
-        return restored
+        return {**restored, **step.values}

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from blast_radius.identity import AgentRegistry, hash_key
-from blast_radius.manifest import Effect, ManifestError, ManifestSet, TemplateError, render
+from unwind.identity import AgentRegistry, hash_key
+from unwind.manifest import Effect, ManifestError, ManifestSet, TemplateError, render
 from tests.support import MANIFESTS
 
 CTX = {"args": {"sku": "WB-02", "delta": 5, "changes": {"price_paise": 10}}, "result": {"refund_id": "RF-0001"}}
@@ -58,7 +58,7 @@ def test_registry_authenticates_bearer_keys(tmp_path):
 
 def test_registry_rejects_reserved_and_shared_keys(tmp_path):
     path = tmp_path / "agents.toml"
-    path.write_text(f'[agents.blast-radius]\nkey_sha256 = "{hash_key("k")}"\n')
+    path.write_text(f'[agents.unwind]\nkey_sha256 = "{hash_key("k")}"\n')
     with pytest.raises(ValueError, match="reserved"):
         AgentRegistry.from_toml(path)
     path.write_text(f'[agents.a]\nkey_sha256 = "{hash_key("k")}"\n[agents.b]\nkey_sha256 = "{hash_key("k")}"\n')

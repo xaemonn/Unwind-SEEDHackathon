@@ -1,4 +1,4 @@
-# Tool manifests: how Blast Radius understands each upstream tool without touching its code.
+# Tool manifests: how Unwind understands each upstream tool without touching its code.
 #
 #   effect     read | write | external | (anything unlisted is treated as "opaque")
 #   resource   which record the call touches; "{args.x}" is filled from the call's arguments.

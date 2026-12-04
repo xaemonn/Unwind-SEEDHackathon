@@ -2,7 +2,7 @@
 #
 # DEV KEYS: each hash below is for the key "br-dev-<agent-id>" (see agents/scripted.py).
 # They are for local demos only. For anything shared, issue real keys:
-#   python -m blast_radius.cli issue-key <agent-id>
+#   python -m unwind.cli issue-key <agent-id>
 
 [agents.pricing-agent]
 role = "pricing"

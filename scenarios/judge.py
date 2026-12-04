@@ -40,7 +40,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from agents.scripted import AgentToolError, GatewayAgent
-from blast_radius.control_client import ControlClient, ControlError
+from unwind.control_client import ControlClient, ControlError
 from network.config import NetworkConfig
 from scenarios.harness import free_port, process, remove, wait_ready
 
@@ -135,7 +135,7 @@ class System:
         try:
             s.enter_context(process([py, "-m", "store.server", "--port", str(store), "--db", str(v / "store.db"), "--reset"],
                                     env, v / "store.log"))
-            proc = s.enter_context(process([py, "-m", "blast_radius.server", "--port", str(gate), "--upstream-url",
+            proc = s.enter_context(process([py, "-m", "unwind.server", "--port", str(gate), "--upstream-url",
                                             f"http://127.0.0.1:{store}/mcp", "--var-dir", str(v)], env, v / "gateway.log"))
             s.enter_context(process([py, "-m", "network.console", "--gateway", self.gateway, "--port", str(console),
                                      "--roles-dir", str(v)], env, v / "console.log"))
@@ -170,7 +170,7 @@ def change(*, destructive: bool = False, idempotent: bool = False) -> ToolAnnota
 
 
 def create_server(system: System) -> FastMCP:
-    mcp = FastMCP("Blast Radius", stateless_http=True, json_response=True,
+    mcp = FastMCP("Unwind", stateless_http=True, json_response=True,
                   # Open to any hostname on purpose: hosting gives us a public name, and there is nothing secret behind it.
                   # Abuse is handled by the limits above, not by the Host header.
                   transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),

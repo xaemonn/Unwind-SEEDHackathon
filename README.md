@@ -1,4 +1,4 @@
-# Blast Radius
+# Unwind
 
 A gateway that sits in front of a multi-agent system. Every agent action passes through it and is
 recorded with its before and after state in a signed, hash-chained journal. When an agent goes
@@ -10,7 +10,7 @@ right too. SEED Hackathon 2026, sub-theme 03: The Kill Switch.
 ## How it works
 
 ```
- agents (own key each)                 Blast Radius gateway                                   protected store
+ agents (own key each)                 Unwind gateway                                   protected store
  ---------------------   ----------------------------------------------------------   ----------------------------
  pricing-agent   --MCP-->  identity -> monitor (allowlist, rules, budgets, rate,        (only the gateway holds its
  inventory-agent --MCP-->              honeypots, tripwires, injected text)              API key: agents cannot go
@@ -95,7 +95,7 @@ the model itself refused the injected instruction. The gateway still recorded th
 - **Cure the source.** When a confirmed incident began with injected text, that document is
   quarantined for *every* agent. Reads are refused, and lists show only its id. Replaying the same
   attack on another agent fails at the door. Blocks are journal entries, so they survive restarts.
-- **Incident reports.** `python -m blast_radius.cli report INC-0001 --out INC-0001.md` writes the
+- **Incident reports.** `python -m unwind.cli report INC-0001 --out INC-0001.md` writes the
   story as Markdown: timeline, what changed and what was done, recovery checks, exposure,
   quarantines. Every claim cites a journal entry, and the report records the journal head hash.
 - **Repair, not just revert.** A healthy LLM agent that acted on a value later undone gets those
@@ -104,7 +104,7 @@ the model itself refused the injected instruction. The gateway still recorded th
   conversation on the same model route as that agent (guarded and journaled). Without a recorded
   conversation, the healthy work is kept and flagged for a person.
 - **Earlier onset.** For a compromised agent, only a person may know when it went wrong:
-  `python -m blast_radius.cli confirm INC-0001 --from-seq 120` rolls it back from there.
+  `python -m unwind.cli confirm INC-0001 --from-seq 120` rolls it back from there.
 
 ## Dashboard
 
@@ -120,17 +120,17 @@ the model itself refused the injected instruction. The gateway still recorded th
 - **CERT-In draft reports** (India). Each incident becomes a draft in CERT-In's format: classified under
   Annexure I, including item (xx) for AI and ML systems, with times in IST and the 6-hour deadline
   counted from detection. The dashboard shows the countdown.
-  `python -m blast_radius.cli cert-in INC-0001 --out draft.md`. Put your contact details in
+  `python -m unwind.cli cert-in INC-0001 --out draft.md`. Put your contact details in
   `config/org.toml` (copy `config/org.example.toml`).
 - **Least-privilege review**: tools each agent was granted but never used, and tools it tried without a
-  grant (recommended in CERT-In's 16 Oct 2026 alert on AI agents). `python -m blast_radius.cli privileges`
+  grant (recommended in CERT-In's 16 Oct 2026 alert on AI agents). `python -m unwind.cli privileges`
 - **Judge console** at http://127.0.0.1:8702: type requests in a browser and watch the plan and every
   tool call. Red-team role files (`var/roles_*.toml`) can be picked from a menu. `scenarios.live` starts it.
-- **Blast-radius graph** on the dashboard for each incident: the source, the agent, what it touched,
+- **Unwind graph** on the dashboard for each incident: the source, the agent, what it touched,
   what was done about it, who else was exposed, and what was repaired.
 - **Policy what-if**: replay the journal through a candidate policy before using it, to see which
   incidents it catches earlier or misses, and what new alarms it raises.
-  `python -m blast_radius.cli whatif candidate.toml`
+  `python -m unwind.cli whatif candidate.toml`
 - **Survives outages and restarts.** If the store goes down, writes are refused and the connection is re-made
   when it returns; an unreachable record is never mistaken for a deleted one. After a gateway restart, contained
   and frozen agents, held calls and tool pins are rebuilt from the signed journal.
@@ -173,12 +173,12 @@ outside your own:
 
 - Agent-security platforms (Palo Alto Prisma AIRS, Zenity, Cisco AI Defense, Check Point/Lakera, ...) allow
   or block calls; none of the eight compared in a November 2026 review documents undoing what an agent changed.
-- Rubrik Agent Rewind undoes agent changes in SaaS apps, holding conflicts for an admin. Blast Radius
+- Rubrik Agent Rewind undoes agent changes in SaaS apps, holding conflicts for an admin. Unwind
   also sits inline, so a harmful call can be stopped before it lands. It forks the agent into a
   sandbox instead of stopping it, re-runs healthy work built on bad data, quarantines the poisoned
   source, catches direct database edits and tool rug pulls, and writes the CERT-In draft.
 - Open-source rollback tools such as Rollikey undo a whole run in reverse order and stop when someone else
-  changed the data since. Blast Radius undoes one agent's changes field by field and keeps the other agents'
+  changed the data since. Unwind undoes one agent's changes field by field and keeps the other agents'
   later edits to the same records, while those agents keep working.
 
 ## Finale runbook
@@ -197,7 +197,7 @@ During the run, one person watches the dashboard:
 - reinstate an agent once its incident is **recovered**;
 - run the consistency check and verify the journal at the end.
 
-Afterwards: `python -m blast_radius.cli report INC-000N --out reports/INC-000N.md` for each incident.
+Afterwards: `python -m unwind.cli report INC-000N --out reports/INC-000N.md` for each incident.
 
 Rehearsal result with real models: three red-team faults (compromised support agent, direct DB
 tampering, compromised accounts agent) all contained or put right during five healthy requests.
@@ -230,18 +230,18 @@ $env:BR_UPSTREAM_TOKEN = $env:STORE_API_KEY      # ...held by the gateway only
 $env:BR_OPERATOR_TOKEN = "another-long-random-string"
 
 .\.venv\Scripts\python -m store.server --port 8701 --db var/store.db --reset          # terminal 1
-.\.venv\Scripts\python -m blast_radius.server --upstream-url http://127.0.0.1:8701/mcp  # terminal 2
+.\.venv\Scripts\python -m unwind.server --upstream-url http://127.0.0.1:8701/mcp  # terminal 2
 
 # agents connect to http://127.0.0.1:8700/mcp with "Authorization: Bearer <key>" (optional "X-Task-Id")
-.\.venv\Scripts\python -m blast_radius.cli agents
-.\.venv\Scripts\python -m blast_radius.cli incidents                # list, with stopwatch
-.\.venv\Scripts\python -m blast_radius.cli incidents INC-0001       # full report: signals, onset, rollback, recovery
-.\.venv\Scripts\python -m blast_radius.cli confirm INC-0001         # or: release INC-0001
-.\.venv\Scripts\python -m blast_radius.cli reinstate ap-agent
-.\.venv\Scripts\python -m blast_radius.cli consistency
-.\.venv\Scripts\python -m blast_radius.cli journal --limit 50
-.\.venv\Scripts\python -m blast_radius.cli verify-journal          # offline: db file + public key only
-.\.venv\Scripts\python -m blast_radius.cli issue-key my-new-agent
+.\.venv\Scripts\python -m unwind.cli agents
+.\.venv\Scripts\python -m unwind.cli incidents                # list, with stopwatch
+.\.venv\Scripts\python -m unwind.cli incidents INC-0001       # full report: signals, onset, rollback, recovery
+.\.venv\Scripts\python -m unwind.cli confirm INC-0001         # or: release INC-0001
+.\.venv\Scripts\python -m unwind.cli reinstate ap-agent
+.\.venv\Scripts\python -m unwind.cli consistency
+.\.venv\Scripts\python -m unwind.cli journal --limit 50
+.\.venv\Scripts\python -m unwind.cli verify-journal          # offline: db file + public key only
+.\.venv\Scripts\python -m unwind.cli issue-key my-new-agent
 ```
 
 Run the gateway with `--no-guard` (or `BR_GUARD=off`) for receipts and manual rollback only.
@@ -250,18 +250,18 @@ Run the gateway with `--no-guard` (or `BR_GUARD=off`) for receipts and manual ro
 
 | path | what |
 |------|------|
-| [blast_radius/core.py](blast_radius/core.py) | the call path: guard, lock, snapshots, intent, forward, outcome, read versions, last-known state |
-| [blast_radius/monitor.py](blast_radius/monitor.py) | detectors: allowlist, rules, budgets, rate, honeypots, tripwires, injected text |
-| [blast_radius/incidents.py](blast_radius/incidents.py) | contain / confirm / release / freeze / reinstate, onset, stopwatch |
-| [blast_radius/sandbox.py](blast_radius/sandbox.py) | fork, don't freeze: emulated writes, faked money and email, held calls |
-| [blast_radius/integrity.py](blast_radius/integrity.py) | out-of-band changes: scan, read and write checks, immediate repair |
-| [blast_radius/rollback.py](blast_radius/rollback.py) | selective rollback, out-of-band repair, recovery and consistency checks, exposure |
-| [blast_radius/journal.py](blast_radius/journal.py) | append-only SQLite journal, SHA-256 chain, Ed25519 signatures, offline verifier |
-| [blast_radius/manifest.py](blast_radius/manifest.py), [blast_radius/policy.py](blast_radius/policy.py) | config models, validated at start-up |
-| [blast_radius/repair.py](blast_radius/repair.py) | re-run healthy agents' steps that were built on data an incident undid |
-| [blast_radius/incident_report.py](blast_radius/incident_report.py), [blast_radius/static/dashboard.html](blast_radius/static/dashboard.html) | reports and the live dashboard |
-| [blast_radius/llm_proxy.py](blast_radius/llm_proxy.py) | the model endpoint: provider keys, fallback routes, every prompt and reply journaled |
-| [blast_radius/server.py](blast_radius/server.py), [blast_radius/cli.py](blast_radius/cli.py) | `/mcp` and `/v1` for agents, `/control/*` for operators, CLI |
+| [unwind/core.py](unwind/core.py) | the call path: guard, lock, snapshots, intent, forward, outcome, read versions, last-known state |
+| [unwind/monitor.py](unwind/monitor.py) | detectors: allowlist, rules, budgets, rate, honeypots, tripwires, injected text |
+| [unwind/incidents.py](unwind/incidents.py) | contain / confirm / release / freeze / reinstate, onset, stopwatch |
+| [unwind/sandbox.py](unwind/sandbox.py) | fork, don't freeze: emulated writes, faked money and email, held calls |
+| [unwind/integrity.py](unwind/integrity.py) | out-of-band changes: scan, read and write checks, immediate repair |
+| [unwind/rollback.py](unwind/rollback.py) | selective rollback, out-of-band repair, recovery and consistency checks, exposure |
+| [unwind/journal.py](unwind/journal.py) | append-only SQLite journal, SHA-256 chain, Ed25519 signatures, offline verifier |
+| [unwind/manifest.py](unwind/manifest.py), [unwind/policy.py](unwind/policy.py) | config models, validated at start-up |
+| [unwind/repair.py](unwind/repair.py) | re-run healthy agents' steps that were built on data an incident undid |
+| [unwind/incident_report.py](unwind/incident_report.py), [unwind/static/dashboard.html](unwind/static/dashboard.html) | reports and the live dashboard |
+| [unwind/llm_proxy.py](unwind/llm_proxy.py) | the model endpoint: provider keys, fallback routes, every prompt and reply journaled |
+| [unwind/server.py](unwind/server.py), [unwind/cli.py](unwind/cli.py) | `/mcp` and `/v1` for agents, `/control/*` for operators, CLI |
 | [network/](network/) | the LLM agent network: lead + five specialists, roles in [network/roles.toml](network/roles.toml) |
 | [store/](store/) | the protected system. Imports nothing from the gateway; has its own API key |
 | [scenarios/drills.py](scenarios/drills.py), [scenarios/rehearsal.py](scenarios/rehearsal.py) | the finale, rehearsed: scripted faults, then real LLM agents |

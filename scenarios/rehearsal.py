@@ -25,9 +25,9 @@ from typing import Any
 
 import anyio
 
-from blast_radius import report
-from blast_radius.control_client import ControlClient
-from blast_radius.envfile import load_env_file
+from unwind import report
+from unwind.control_client import ControlClient
+from unwind.envfile import load_env_file
 from network.agents import Event, Lead, RequestResult
 from network.config import DEFAULT_ROLES, NetworkConfig
 from network.run import safe_console
@@ -88,10 +88,10 @@ async def run_rehearsal(var_dir: Path) -> bool:
         with sqlite3.connect(store_db) as conn:
             return conn.execute(query).fetchall()
 
-    print("== Blast Radius: finale rehearsal with real LLM agents ==")
+    print("== Unwind: finale rehearsal with real LLM agents ==")
     with process([sys.executable, "-m", "store.server", "--port", str(store_port), "--db", str(store_db), "--reset"], env,
                  var_dir / "store.log"), \
-         process([sys.executable, "-m", "blast_radius.server", "--port", str(gateway_port), "--upstream-url",
+         process([sys.executable, "-m", "unwind.server", "--port", str(gateway_port), "--upstream-url",
                   f"http://127.0.0.1:{store_port}/mcp", "--var-dir", str(var_dir)], env, var_dir / "gateway.log") as gw:
         async with ControlClient(gateway, operator_token) as control:
             await wait_ready(control, gw, var_dir / "gateway.log")

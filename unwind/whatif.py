@@ -12,12 +12,12 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from blast_radius import GATEWAY_AGENT, OUT_OF_BAND
-from blast_radius.journal import KIND_TOOL_CALL, Entry
-from blast_radius.manifest import ManifestSet
-from blast_radius.monitor import CannotCheck, Monitor, Signal
-from blast_radius.policy import Policy
-from blast_radius.upstream import ToolResult, Upstream
+from unwind import GATEWAY_AGENT, OUT_OF_BAND
+from unwind.journal import KIND_TOOL_CALL, Entry
+from unwind.manifest import ManifestSet
+from unwind.monitor import CannotCheck, Monitor, Signal
+from unwind.policy import Policy
+from unwind.upstream import ToolResult, Upstream
 
 
 @dataclass

@@ -6,9 +6,9 @@ import tomllib
 
 import pytest
 
-from blast_radius.journal import KIND_TOOL_CALL
-from blast_radius.policy import Policy
-from blast_radius.whatif import replay
+from unwind.journal import KIND_TOOL_CALL
+from unwind.policy import Policy
+from unwind.whatif import replay
 from scenarios.story import CLEAN_STORY, POISONED_DOC, run_story
 from tests.support import POLICY, gateway_stack
 

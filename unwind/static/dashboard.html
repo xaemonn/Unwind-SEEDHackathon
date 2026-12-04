@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Blast Radius</title>
+<title>Unwind</title>
 <link href="https://fonts.googleapis.com/css2?family=Anton&amp;family=Inter+Tight:ital,wght@0,400..700;1,500&amp;display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/theme.css?v=6">
 <link rel="stylesheet" href="/static/ops.css?v=6">
@@ -11,7 +11,7 @@
 <body>
 <script src="/static/loader.js?v=6"></script>
 <div id="login" hidden>
-  <h1 style="margin-top:0">Blast Radius</h1>
+  <h1 style="margin-top:0">Unwind</h1>
   <p class="muted">Operator token (BR_OPERATOR_TOKEN). Kept in this browser tab only.</p>
   <input id="token" type="password" autocomplete="off" placeholder="operator token">
   <button class="ok" onclick="saveToken()">Open dashboard</button>
@@ -20,7 +20,7 @@
 
 <div id="app" hidden>
   <header>
-    <div><a class="homelink" href="/">&larr; home</a><h1><a href="/" style="color:inherit">blast radius<span class="dot">.</span></a></h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
+    <div><a class="homelink" href="/">&larr; home</a><h1><a href="/" style="color:inherit">unwind<span class="dot">.</span></a></h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
     <div class="spacer"></div>
     <a class="stat" href="http://127.0.0.1:8702/" target="_blank" >agent console &#8599;</a>
     <div class="stat">journal <b id="head">-</b></div>
@@ -126,7 +126,7 @@ function renderIncidents(items) {
     acts.push(`<button onclick="openReport('${i.id}')">Report</button>`);
     acts.push(`<button onclick="openCertIn('${i.id}')">CERT-In</button>`);
     acts.push(`<button onclick="getBundle('${i.id}')">Evidence</button>`);
-    acts.push(`<button onclick="openGraph('${i.id}')">Blast radius</button>`);
+    acts.push(`<button onclick="openGraph('${i.id}')">Unwind</button>`);
     const blocked = i.damage_blocked_before_it_landed ? '<div class="muted">blocked at the door</div>' : "";
     return `<tr><td class="num">${esc(i.id)}</td><td>${esc(i.agent)}</td>
       <td><span class="pill s-${i.status}">${esc(i.status.replace("_", " "))}</span>${blocked}</td>
@@ -267,7 +267,7 @@ function markdown(md) {
   flushTable(); if (pre) out.push("<pre>" + pre.join("\n") + "</pre>");
   return out.join("\n");
 }
-// ---- blast radius: where it came from, what it hit, what was done, who else was touched
+// ---- unwind: where it came from, what it hit, what was done, who else was touched
 const ACTION_COLOUR = {restore: "#4a5610", inverse: "#4a5610", compensate: "#4a5610", delete_created: "#4a5610",
   already_undone: "#5d5636", already_reverted: "#5d5636", conflict: "#7a4c0c", irreversible: "#8d3c1b", manual: "#8d3c1b"};
 function blastGraph(i) {
@@ -313,7 +313,7 @@ function blastGraph(i) {
 function openGraph(id) {
   const i = incidentsCache.find(x => x.id === id);
   if (!i) return;
-  $("reportTitle").textContent = `Blast radius ${id}`;
+  $("reportTitle").textContent = `Unwind ${id}`;
   $("reportBody").innerHTML = blastGraph(i) + `<p class="muted">Green: put right. Amber: conflict or exposed, a person decides. Red: could not be undone. Purple dashed: held in the sandbox.</p>`;
   $("report").showModal();
 }
@@ -367,7 +367,7 @@ brTour.setup([
   {title: "The operator dashboard", text: "This is the live system. Everything here updates every second. Press Next for a short tour; the ? button replays it."},
   {sel: "#agents", title: "Agents", text: "Each circle is one AI agent. Ochre means it is in the sandbox. Olive means frozen. Tap Freeze or Reinstate to act."},
   {sel: "#incidents", title: "Incidents", text: "Every attack shows up here with a stopwatch. If one says 'contained', tap Confirm (roll it back) or Release (false alarm)."},
-  {sel: "#incidents", title: "Reports and graphs", text: "On any incident, tap Report for the full story, Blast radius for the picture, and CERT-In for the regulator-ready draft."},
+  {sel: "#incidents", title: "Reports and graphs", text: "On any incident, tap Report for the full story, Unwind for the picture, and CERT-In for the regulator-ready draft."},
   {sel: "#blocked", title: "Quarantines and tool pins", text: "Poisoned documents and tools whose definitions changed are held here until you unblock or approve them."},
   {sel: "#feed", title: "Live journal", text: "Every action as it happens, in the signed journal. Red is an alarm, purple was held in the sandbox, green is an undo."},
   {sel: "#checks", title: "Prove it", text: "Consistency check: is the store exactly what all surviving actions say? Verify journal: are the receipts intact?"},

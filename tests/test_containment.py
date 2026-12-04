@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from blast_radius.incidents import AgentMode, IncidentError, Status
-from blast_radius.journal import KIND_TOOL_CALL
-from blast_radius.policy import Severity
+from unwind.incidents import AgentMode, IncidentError, Status
+from unwind.journal import KIND_TOOL_CALL
+from unwind.policy import Severity
 from scenarios.story import CLEAN_STORY, POISONED_DOC, run_story
 from tests.support import Stack, gateway_stack
 
@@ -158,7 +158,7 @@ async def test_reinstating_needs_a_decision_first(tmp_path):
 
 
 async def test_a_confirmed_injection_quarantines_its_source_for_every_agent(tmp_path):
-    from blast_radius.core import GatewayCore
+    from unwind.core import GatewayCore
 
     async with gateway_stack(tmp_path, guarded=True) as stack:
         await stack.call("ap-agent", "read_document", {"doc_id": POISONED_DOC})

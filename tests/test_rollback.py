@@ -5,9 +5,9 @@ from __future__ import annotations
 import anyio
 import pytest
 
-from blast_radius import GATEWAY_AGENT
-from blast_radius.journal import KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO, verify_journal
-from blast_radius.rollback import StepAction
+from unwind import GATEWAY_AGENT
+from unwind.journal import KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO, verify_journal
+from unwind.rollback import StepAction
 from scenarios.story import (
     EXPECTED_NOTES_ABSENT,
     EXPECTED_NOTES_PRESENT,
@@ -141,7 +141,7 @@ async def test_write_is_refused_when_the_before_state_cannot_be_recorded(tmp_pat
 
 
 async def test_unmanaged_tool_is_journaled_but_never_auto_reversed(tmp_path):
-    from blast_radius.manifest import ManifestSet
+    from unwind.manifest import ManifestSet
     from tests.support import MANIFESTS
     import tomllib
 

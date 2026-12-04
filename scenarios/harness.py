@@ -13,7 +13,7 @@ from pathlib import Path
 import anyio
 import httpx
 
-from blast_radius.control_client import ControlClient
+from unwind.control_client import ControlClient
 
 ROOT = Path(__file__).resolve().parents[1]
 

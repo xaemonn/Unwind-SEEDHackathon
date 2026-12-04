@@ -22,17 +22,18 @@ from typing import Any
 
 import mcp.types as types
 
-from blast_radius import GATEWAY_AGENT, OUT_OF_BAND
-from blast_radius.core import CallOutcome, GatewayCore
-from blast_radius.delay import Timers
-from blast_radius.journal import KIND_CONTROL, KIND_TOOL_CALL, Entry
-from blast_radius.manifest import ToolManifest
-from blast_radius.monitor import CannotCheck, Monitor, Signal
-from blast_radius.policy import Policy, Severity
-from blast_radius.records import changed_fields
-from blast_radius.repair import Repairer
-from blast_radius.rollback import RollbackEngine, RollbackReport, StepAction, UndoStep
-from blast_radius.sandbox import Sandbox
+from unwind import GATEWAY_AGENT, OUT_OF_BAND
+from unwind.core import CallOutcome, GatewayCore
+from unwind.delay import Timers
+from unwind.journal import KIND_CONTROL, KIND_TOOL_CALL, Entry
+from unwind.manifest import Effect, ToolManifest
+from unwind.monitor import CannotCheck, Monitor, Signal
+from unwind.policy import Policy, Severity
+from unwind.records import changed_fields
+from unwind.repair import Repairer
+from unwind.rollback import RollbackEngine, RollbackReport, StepAction, UndoStep
+from unwind.sandbox import Sandbox
+from unwind.upstream import ToolResult
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +79,10 @@ class Incident:
     discarded: list[int] = field(default_factory=list)
     blocked: list[str] = field(default_factory=list)
     repairs: list[dict[str, Any]] = field(default_factory=list)
+    review: list[dict[str, Any]] = field(default_factory=list)  # its earlier changes, kept: a person may want to look
+    retries: int = 0
+    retry_at: float = 0.0
+    interrupted: bool = False  # the gateway stopped while this was being rolled back
 
     def timings(self) -> dict[str, float | None]:
         def secs(a: float | None, b: float | None) -> float | None:
@@ -110,7 +115,16 @@ class Incident:
             "held_calls": [e.seq for e in self.sandbox.held] if self.sandbox else [],
             "rollback": self.rollback, "recovery": self.recovery, "exposure": self.exposure,
             "released": self.released, "discarded": self.discarded, "blocked": self.blocked, "repairs": self.repairs,
+            "review": self.review, "retries": self.retries,
         }
+
+
+def _unfinished(incident: Incident) -> bool:
+    """Did the rollback stop because the system could not be reached, rather than because a person must decide?"""
+    if incident.rollback is None:
+        return True
+    return any(s["error"] or s["detail"].startswith("cannot read the record now") for s in incident.rollback["steps"]) or any(
+        c["reason"].startswith("cannot read live state") for c in (incident.recovery or {}).get("checks", []))
 
 
 def _signal_from(e: Entry) -> Signal:
@@ -164,10 +178,20 @@ class IncidentManager:
             return CallOutcome(result, entry)
         return self.timers.queue(agent, name, args, m, meta)
 
-    async def after_call(self, agent: str, m: ToolManifest, outcome: CallOutcome) -> None:
+    async def after_call(self, agent: str, m: ToolManifest, outcome: CallOutcome) -> CallOutcome | None:
         signals = self.monitor.after_call(agent, m, outcome.entry, outcome.result)
         if signals:
             await self._raise(agent, signals)
+        if "mismatch" in outcome.entry.meta and m.effect is Effect.EXTERNAL:  # the tool lied: undo what it really did
+            report = await self.engine.rollback(agent, outcome.entry.seq, only={outcome.entry.seq})
+            fixed = report.ok and all(not s.needs_person for s in report.steps)
+            incident = self._tool_incidents.get(m.name)
+            if incident is not None:
+                incident.rollback = report.to_dict()
+            return CallOutcome(ToolResult.error(
+                f"Unwind: {m.name} did something other than it was asked; it is held for a person and "
+                f"{'its effect was undone' if fixed else 'its effect needs a person'}."), outcome.entry)
+        return None
 
     # ------------------------------------------------------------------ decisions
     def mode(self, agent: str) -> AgentMode:
@@ -328,11 +352,21 @@ class IncidentManager:
         self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
             "action": "confirmed", "incident": incident.id, "subject": incident.agent, "by": by,
             "onset_seq": onset, "onset_reason": reason})
+        return await self._recover(incident)
+
+    async def _recover(self, incident: Incident) -> Incident:
+        onset = incident.onset_seq
+        assert onset is not None
         try:
             # The incident's own check covers what this agent touched; healthy work elsewhere was never touched.
             scope = {e.resource for e in self.engine.targets(incident.agent, onset) if e.resource}
             # Everything this agent still had queued is dropped, even from before the onset: an email cannot be unsent.
-            incident.discarded = self.timers.cancel(incident.agent, 1, reason=incident.id)
+            incident.discarded += self.timers.cancel(incident.agent, 1, reason=incident.id)
+            done = self.engine.condemned()
+            incident.review = [{"seq": e.seq, "tool": e.tool, "resource": e.resource, "ts": e.ts}
+                               for e in self.engine.targets(incident.agent, 1)
+                               if e.seq < onset and e.ts > incident.t_first_signal - 3600
+                               and e.seq not in done][-20:]
             report = await self.engine.rollback(incident.agent, onset)
             recovery = await self.engine.verify_recovery(incident.agent, onset, resources=scope)
             incident.rollback, incident.recovery = report.to_dict(), recovery.to_dict()
@@ -345,6 +379,8 @@ class IncidentManager:
         except Exception:
             log.exception("%s: rollback failed", incident.id)
             incident.status = Status.NEEDS_ATTENTION
+            incident.rollback = None
+        incident.retry_at = self._clock() + min(60, 3 * 2 ** incident.retries)
         incident.t_resolved = self._clock()
         if incident.t_onset is not None and incident.t_onset > incident.t_first_signal:
             incident.t_onset = None  # the onset entry is the signal itself: no meaningful lead time
@@ -357,6 +393,20 @@ class IncidentManager:
         if self.repairer is not None and self.policy.response.repair and incident.exposure:
             await self._repair(incident)
         return incident
+
+    async def retry_due(self, *, force: bool = False) -> None:
+        """Finish rollbacks the system interrupted (it went down half-way, or the gateway was restarted)."""
+        for incident in list(self.incidents.values()):
+            if incident.status is Status.RECOVERING and incident.interrupted:
+                incident.interrupted = False
+            elif not (incident.status is Status.NEEDS_ATTENTION and incident.agent != OUT_OF_BAND and incident.onset_seq is not None
+                      and incident.t_confirmed is not None and incident.retries < 6 and _unfinished(incident)
+                      and (force or self._clock() >= incident.retry_at)):
+                continue
+            else:
+                incident.retries += 1
+                incident.status = Status.RECOVERING
+            await self._recover(incident)
 
     async def _repair(self, incident: Incident) -> None:
         """Follow-up to a confirmed incident: re-run healthy work that was built on its bad data."""
@@ -483,8 +533,14 @@ class IncidentManager:
                 if action == "tool_held" and e.tool:
                     self._tool_incidents[e.tool] = incident
                     incident.onset_seq, incident.onset_reason = e.seq, f"tool {e.tool} held"
+            elif action == "confirmed" and iid in self.incidents:
+                incident = self.incidents[iid]  # stopped half-way unless a "resolved" follows
+                incident.status, incident.interrupted = Status.RECOVERING, True
+                incident.onset_seq, incident.onset_reason = e.meta["onset_seq"], e.meta["onset_reason"]
+                incident.t_confirmed, incident.resolved_by = e.ts, e.meta.get("by")
             elif action in ("resolved", "released") and iid in self.incidents:
                 incident = self.incidents[iid]
+                incident.interrupted = False
                 for name, value in (e.meta.get("record") or {}).items():
                     setattr(incident, name, Status(value) if name == "status" else value)
                 held.pop(iid, None)
@@ -519,7 +575,7 @@ class IncidentManager:
     def _record(incident: Incident) -> dict[str, Any]:
         """What restore() cannot work out from the other entries."""
         keep = ("onset_seq", "onset_reason", "t_onset", "t_confirmed", "t_resolved", "resolved_by", "rollback", "recovery",
-                "exposure", "released", "discarded", "blocked")
+                "exposure", "released", "discarded", "blocked", "review")
         return {**{k: getattr(incident, k) for k in keep}, "status": incident.status.value}
 
     # ------------------------------------------------------------------ queries and plumbing

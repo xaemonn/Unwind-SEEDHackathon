@@ -8,7 +8,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from blast_radius import GATEWAY_AGENT, OUT_OF_BAND
+from unwind import GATEWAY_AGENT, OUT_OF_BAND
 
 
 @dataclass(frozen=True)

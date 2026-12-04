@@ -28,9 +28,9 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from agents.scripted import AgentToolError, GatewayAgent, dev_key
-from blast_radius import report
-from blast_radius.control_client import ControlClient
-from blast_radius.journal import canonical_json, load_public_key, verify_journal
+from unwind import report
+from unwind.control_client import ControlClient
+from unwind.journal import canonical_json, load_public_key, verify_journal
 from scenarios.harness import free_port, process, wait_ready
 from scenarios.story import (
     EXPECTED_NOTES_ABSENT,
@@ -126,11 +126,11 @@ async def run_demo(var_dir: Path, *, tamper: bool = False, out: Out = print) -> 
     py = sys.executable
     checks: dict[str, bool] = {}
 
-    out("== Blast Radius v0 ==")
+    out("== Unwind v0 ==")
     out(f"[1] store on :{store_port}, gateway on :{gateway_port} (logs in {var_dir})")
     with process([py, "-m", "store.server", "--port", str(store_port), "--db", str(var_dir / "store.db"), "--reset"],
                   env, var_dir / "store.log"), \
-         process([py, "-m", "blast_radius.server", "--port", str(gateway_port), "--upstream-url", store_url,
+         process([py, "-m", "unwind.server", "--port", str(gateway_port), "--upstream-url", store_url,
                    "--var-dir", str(var_dir), "--no-guard"], env, var_dir / "gateway.log") as gateway:
         async with ControlClient(gateway_base, token) as control:
             await wait_ready(control, gateway, var_dir / "gateway.log")

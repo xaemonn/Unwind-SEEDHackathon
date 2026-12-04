@@ -1,4 +1,4 @@
-"""A plain MCP client acting as one agent. It knows nothing about Blast Radius beyond a URL and a key,
+"""A plain MCP client acting as one agent. It knows nothing about Unwind beyond a URL and a key,
 which is the whole integration cost for a real agent system: change the tool URL, give each agent a key."""
 
 from __future__ import annotations

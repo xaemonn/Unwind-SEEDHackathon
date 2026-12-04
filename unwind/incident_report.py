@@ -11,8 +11,8 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from blast_radius.records import changed_fields
-from blast_radius.report import value
+from unwind.records import changed_fields
+from unwind.report import value
 
 MAX_TIMELINE_ROWS = 120
 
@@ -166,6 +166,10 @@ def render(
             out.append(f"- {r['agent']} (task {r['task']}): rolled back {', '.join('#' + str(s) for s in r['rolled_back']) or 'nothing'}, "
                        f"re-ran from #{r['from_read']} with the corrected data: {r['outcome']}")
         out.append("")
+    if incident.get("review"):
+        out += ["## Earlier changes by this agent, kept", "",
+                "Made before the first sign of trouble, so they were not undone. If one looks wrong, roll back from its number.", ""]
+        out += [f"- #{r['seq']} `{r['tool']}` on {r['resource'] or '-'}" for r in incident["review"]] + [""]
     if incident["blocked"]:
         out += ["## Sources quarantined for every agent", ""] + [f"- `{r}`" for r in incident["blocked"]] + [""]
 
@@ -174,6 +178,6 @@ def render(
             f"Journal head when this report was written: **#{seq}** `{digest}`. "
             f"Journal signing key fingerprint: `{key_fingerprint}`.", "",
             "Every `#number` above is a journal entry: hash-chained and Ed25519-signed. Check them yourself, offline:", "",
-            f"    python -m blast_radius.cli verify-journal --journal {journal_path} --public-key {public_key_path}", "",
-            f"_Generated {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC by the Blast Radius gateway._", ""]
+            f"    python -m unwind.cli verify-journal --journal {journal_path} --public-key {public_key_path}", "",
+            f"_Generated {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC by the Unwind gateway._", ""]
     return "\n".join(out)

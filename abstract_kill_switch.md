@@ -1,4 +1,4 @@
-Title: Blast Radius: Freezing and Undoing One Rogue Agent While the Others Keep Working
+Title: Unwind: Freezing and Undoing One Rogue Agent While the Others Keep Working
 
 Abstract:
 When one agent in a network goes wrong, nobody can say what changed, which agent changed it, or how to undo it without losing everything else that happened since. This project builds a gateway that sits in front of an existing multi-agent system and answers all three: every action carries the identity of the agent that took it, a monitor flags behaviour that does not fit, one agent can be frozen while the rest carry on, and its damage is reversed record by record. Sub-theme: The Kill Switch.

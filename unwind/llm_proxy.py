@@ -21,7 +21,7 @@ from typing import Any
 
 import httpx
 
-from blast_radius.journal import KIND_LLM, Journal
+from unwind.journal import KIND_LLM, Journal
 
 log = logging.getLogger(__name__)
 

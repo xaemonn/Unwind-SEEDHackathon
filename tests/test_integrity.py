@@ -5,9 +5,9 @@ from __future__ import annotations
 import anyio
 import pytest
 
-from blast_radius import OUT_OF_BAND
-from blast_radius.incidents import Status
-from blast_radius.journal import KIND_TOOL_CALL
+from unwind import OUT_OF_BAND
+from unwind.incidents import Status
+from unwind.journal import KIND_TOOL_CALL
 from scenarios.story import CLEAN_STORY, run_story
 from tests.support import Stack, gateway_stack
 
