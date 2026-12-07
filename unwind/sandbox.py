@@ -16,7 +16,7 @@ import copy
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from unwind.journal import KIND_TOOL_CALL, Entry, Journal
+from unwind.journal import KIND_INTENT, KIND_TOOL_CALL, Entry, Journal
 from unwind.manifest import Effect, TemplateError, ToolManifest, render, resolve_path
 from unwind.records import is_number
 from unwind.upstream import ToolResult, Upstream
@@ -158,14 +158,26 @@ class Sandbox:
     async def release(self, execute_real: ExecuteReal) -> list[dict[str, Any]]:
         """False alarm: replay every held call for real, in the order the agent made them."""
         report = []
-        for held in self.held:
+        for held in list(self.held):
+            attempts = [e for e in self._journal.entries() if e.meta.get("released_from") == held.seq]
+            completed = next((e for e in attempts if e.kind == KIND_TOOL_CALL and not e.is_error), None)
+            if completed is not None:
+                self.held.remove(held)
+                continue
+            if any(e.kind == KIND_INTENT for e in attempts):
+                report.append({"held_seq": held.seq, "tool": held.tool, "replayed_seq": None,
+                               "error": "Previous dispatch has an uncertain outcome; operator reconciliation is required."})
+                break
             outcome = await execute_real(
                 self.agent, held.tool or "", dict(held.args), {"released_from": held.seq, "incident": self.incident_id}
             )
             report.append({"held_seq": held.seq, "tool": held.tool, "replayed_seq": outcome.entry.seq,
                            "error": outcome.result.text if outcome.result.is_error else None})
-        self.held.clear()
-        self.overlay.clear()
+            if outcome.result.is_error:
+                break
+            self.held.remove(held)
+        if not self.held:
+            self.overlay.clear()
         return report
 
     def discard(self) -> list[int]:

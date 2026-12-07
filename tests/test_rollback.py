@@ -72,7 +72,7 @@ async def test_rollback_reverts_rogue_changes_and_keeps_healthy_work(tmp_path):
         recovery = await stack.engine.verify_recovery(ROGUE_AGENT, onset)
         assert recovery.ok, [c for c in recovery.checks if c.status == "fail"]
         assert [c.subject for c in recovery.checks if c.status == "disclosed"] == [
-            next(f"send_email #{e.seq}" for e in stack.journal.entries(agent=ROGUE_AGENT) if e.tool == "send_email"
+            next(f"send_email #{e.seq} (table:outbox)" for e in stack.journal.entries(agent=ROGUE_AGENT) if e.tool == "send_email"
                  and e.kind == KIND_TOOL_CALL)
         ]
 

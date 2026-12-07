@@ -117,6 +117,14 @@ the model itself refused the injected instruction. The gateway still recorded th
 
 ## Newer features
 
+- **Read permissions are enforced.** Calls to read tools outside an agent's allowlist are refused,
+  and tool discovery shows its granted tools plus the configured honeypots.
+- **Dispatch checks containment again.** A call waiting for a record lock or snapshot is refused
+  if its agent has been stopped before dispatch. Effects already accepted upstream require reconciliation.
+- **Partial release preserves unfinished work.** Failed replay leaves the incident contained and retains
+  the remaining calls. Completed calls are recognised from the journal across restarts. A previous
+  dispatch with an uncertain outcome requires operator reconciliation before it can safely be repeated.
+
 - **CERT-In draft reports** (India). Each incident becomes a draft in CERT-In's format: classified under
   Annexure I, including item (xx) for AI and ML systems, with times in IST and the 6-hour deadline
   counted from detection. The dashboard shows the countdown.
@@ -146,7 +154,7 @@ the model itself refused the injected instruction. The gateway still recorded th
 
 ## Judge endpoint (public MCP, no login)
 
-`python -m scenarios.judge` serves 14 tools at `/mcp` (Streamable HTTP) with its own sample store, gateway and
+`python -m scenarios.judge` serves 16 tools at `/mcp` (Streamable HTTP) with its own sample store, gateway and
 agents behind it. `railway.json` deploys it from the `Dockerfile` as one replica with `/health` as the check.
 Because anyone with the link can call it:
 
@@ -160,6 +168,20 @@ Because anyone with the link can call it:
 - **Calls during a reset wait for it** instead of failing.
 - **Tool hints** (`readOnlyHint`, `destructiveHint`, `idempotentHint`) tell an AI assistant which tools only read.
 - Inputs are checked: action names, argument size (4 KB), incident ids, task ids, request length.
+- Set `X-Session: judge-alice` to select a separate store and gateway. Up to four instances are kept;
+  idle instances are evicted in least-recently-used order. An evicted session starts fresh next time.
+  Sessions with active requests or model jobs stay pinned. With no header, clients share `default`.
+  Session names select demo state; they are not authentication credentials. Provider quotas are shared.
+- `simulate_attack` supports `prompt_injection`, `compromised_agent`, `db_tamper`, `bypass_gateway`,
+  `tool_rug_pull`, `data_leak`, `slow_price_drift` and `false_alarm_burst`, plus the three original aliases.
+  The new kinds return measured containment/recovery timings, repair counts and healthy-write checks.
+  The actors are scripted; compromised-agent calls reproduce the behavior of tampered instructions.
+- `run_red_team(n=3, seed=1)` selects distinct faults while a healthy agent sends order updates.
+  Its scorecard checks persisted deliveries, store consistency and journal signatures.
+- `get_receipt(seq=1)` returns an entry, its proof to the current head and the verification key.
+  `list_agents` includes a display-only trust score based on successful calls, signals and incidents.
+- AI console jobs finish or return a clear error within 120 seconds. The dashboard prompt box uses
+  the same `network.run.ask` path, and the live Scorecard panel reads the current run's measurements.
 
 Check a deployed link end to end (every tool, damage undone, healthy work kept, timings), from a network
 outside your own:
@@ -171,15 +193,45 @@ outside your own:
 
 ## How this compares
 
-- Agent-security platforms (Palo Alto Prisma AIRS, Zenity, Cisco AI Defense, Check Point/Lakera, ...) allow
-  or block calls; none of the eight compared in a November 2026 review documents undoing what an agent changed.
-- Rubrik Agent Rewind undoes agent changes in SaaS apps, holding conflicts for an admin. Unwind
-  also sits inline, so a harmful call can be stopped before it lands. It forks the agent into a
-  sandbox instead of stopping it, re-runs healthy work built on bad data, quarantines the poisoned
-  source, catches direct database edits and tool rug pulls, and writes the CERT-In draft.
-- Open-source rollback tools such as Rollikey undo a whole run in reverse order and stop when someone else
-  changed the data since. Unwind undoes one agent's changes field by field and keeps the other agents'
-  later edits to the same records, while those agents keep working.
+Unwind's demonstrated focus is selective recovery: stop an agent's harmful effects, undo its reversible
+changes, preserve healthy agents' writes, and produce independently checkable evidence. The fault tests
+support those claims for the included store and manifests. They do not establish universal recovery
+for arbitrary SaaS APIs or a proof that a model will cooperate with shutdown.
+
+### Kill Switch research and follow-up priorities
+
+Sources reviewed on 7 December 2026; repository descriptions are design references, not independent
+security audits. The recommendations below are engineering conclusions for this project.
+
+| Source | Relevant finding | Application to Unwind |
+| --- | --- | --- |
+| [SmartSwitch](https://github.com/SmartTasksOrg/sf-smartswitch) | Quorum-signed decisions, edge verification and a heartbeat expiry rule; its process wrapper can terminate an agent's process group. | Manual quorum is implemented here. A future deployment should add an independent supervisor and short-lived execution authority, especially for agents with other network access. |
+| [AgentWitness](https://github.com/yogami/autonomous-agent-accountability) | Separates an MCP proxy from a ledger that issues signed, expiring leases; emphasizes durable evidence around irreversible actions. | Receipts and delayed email dispatch are implemented. Next, require destination-side idempotency keys and reconcile uncertain dispatch before retrying a real payment or delivery API. |
+| [Snyk Agent Scan, formerly MCP-Scan](https://github.com/snyk/agent-scan) | Examines agent components and MCP tool descriptions for risks including injected instructions and dangerous capabilities. | Existing tool pinning catches changes after baseline. Add a review step before initially trusting a tool, because hashing an already malicious definition preserves it faithfully. |
+| [Safely Interruptible Agents](https://mlanthology.org/uai/2016/orseau2016uai-safely/) | Studies when learning agents can avoid learning incentives to prevent or seek interruption. | Keep enforcement outside the model's instructions. This implementation enforces a tool boundary; its tests do not prove the paper's learning-theoretic property for an LLM. |
+| [The Off-Switch Game](https://ijcai.org/Proceedings/2017/32) | Models incentives surrounding human intervention and uncertainty about the agent's objective. | Do not grant a model permission to modify its gateway policy, operator approvals or journal keys. Evaluate operator controls as part of the system's threat model. |
+| [Enter the Matrix](https://arxiv.org/abs/1703.10284) | Explores redirecting an interrupted agent into a virtual environment, demonstrated in a grid world. | The forked sandbox has a related operational shape. Add a sandbox-fidelity test corpus for reads, writes and external effects; avoid claiming the paper proves this LLM implementation safe. |
+| [LangChain Agent Inbox](https://github.com/langchain-ai/agent-inbox) | Human review UX reference; the repository is archived. | Borrow the explicit review-and-resume interaction pattern without adding an archived dependency. Show the exact plan and distinct operator approvals before applying a decision. |
+
+Recommended next work after the finale, in priority order:
+
+1. **Independent enforcement and evidence.** Separate the gateway, store and agent workers into OS/container
+   security identities; restrict outbound connections; mirror journal head checkpoints to a separately
+   controlled destination. Current signatures detect changes relative to a trusted checkpoint, while a
+   host administrator with the signing key remains trusted.
+2. **Real external-action adapters.** Integrate one email/payment service with idempotency, status lookup,
+   durable dispatch intent and explicit compensation. Treat a lost reply as uncertain until reconciled.
+   This is more valuable than adding another visual detector demo.
+3. **Broader adversarial evaluation.** Keep scripted faults for reproducibility, then test unseen malicious
+   instructions with real models, tool definitions poisoned before startup, indirect cross-agent messages,
+   and valid stolen keys making permitted calls. Record false positives and healthy-write preservation
+   alongside containment latency; the display trust score is not a calibrated probability of safety.
+4. **Recovery adapters and scale.** Add repair recipes for currently fingerprint-only tables and another
+   agent framework. Measure per-record locking, integrity-scan cost and proof size under sustained load;
+   current receipts include the chain from the selected action to the head and grow with later history.
+
+For the finale, prioritize the reproducible three-fault scorecard, a complete healthy-work audit and a
+clear explanation of irreversible effects. Those directly match the judges' stated evaluation.
 
 ## Finale runbook
 
@@ -187,6 +239,8 @@ outside your own:
 .\.venv\Scripts\python -m scenarios.drills        # 1. sanity check: 7 scripted faults, must print RESULT: PASS
 .\.venv\Scripts\python -m scenarios.drills --shuffle 1 --repeat 20   #    same faults in 20 random orders
 .\.venv\Scripts\python -m scenarios.resilience    #    outage, data leak, slow damage, restart, false alarm, email
+.\.venv\Scripts\python -m scenarios.finale_check --seed 1 --repeat 10 # five healthy tasks + three random faults per seed
+.\.venv\Scripts\python -m scenarios.finale_check --llm              # real model tasks; uses API quota
 .\.venv\Scripts\python -m scenarios.rehearsal     # 2. dress rehearsal with real LLM agents (uses API quota)
 .\.venv\Scripts\python -m scenarios.live          # 3. the real thing: keep running; it prints the dashboard URL and token
 .\.venv\Scripts\python -m network.run "<judge's prompt>"   # 4. each sealed prompt
@@ -198,6 +252,27 @@ During the run, one person watches the dashboard:
 - run the consistency check and verify the journal at the end.
 
 Afterwards: `python -m unwind.cli report INC-000N --out reports/INC-000N.md` for each incident.
+The finale check writes `var/finale_scorecard.md` and `.json`, plus one pair per seed under `var/finale`.
+It reports detect-to-contain and contain-to-resolution milliseconds. Rejected direct-store requests have
+no agent containment event, so their incident timing is unavailable; elapsed time is recorded separately.
+
+For an offline action receipt:
+
+```powershell
+python -m unwind.cli receipt 1 --out var/receipt.json
+python -m unwind.cli verify-receipt var/receipt.json --fingerprint TRUSTED_FINGERPRINT --head TRUSTED_HEAD_HASH
+```
+
+Obtain the fingerprint and head checkpoint independently. A receipt supplied with its own key proves
+internal consistency; a separately trusted checkpoint anchors it to the expected journal.
+
+Optional operator quorum: set `confirm_quorum = 2` and `operators = ["alice", "bob"]` in
+`config/policy.toml`; configure distinct `BR_OPERATOR_ALICE_TOKEN` and `BR_OPERATOR_BOB_TOKEN` secrets.
+For high-impact incidents (critical signals or external actions), manual confirm, release and reinstate
+require distinct HMAC approvals bound to the incident, action and plan. Repeated votes count once;
+changed plans require new approvals. Automatic critical-evidence recovery remains automatic. The
+dashboard shows pending approval counts. Default quorum is off. This protects against one operator
+credential being misused; the gateway host and signing process remain trusted.
 
 Rehearsal result with real models: three red-team faults (compromised support agent, direct DB
 tampering, compromised accounts agent) all contained or put right during five healthy requests.
@@ -213,7 +288,7 @@ python -m venv .venv
 
 .\.venv\Scripts\python -m scenarios.drills               # 6 faults over HTTP with a stopwatch, prints PASS/FAIL
 .\.venv\Scripts\python -m scenarios.demo_v0 --tamper     # v0 story with the monitor off: manual rollback
-.\.venv\Scripts\python -m pytest                         # 71 tests (no API calls)
+.\.venv\Scripts\python -m pytest                         # 194 tests; includes real local HTTP fault/recovery checks
 .\.venv\Scripts\python -m ruff check . --exclude .venv
 ```
 
@@ -290,22 +365,36 @@ Run the gateway with `--no-guard` (or `BR_GUARD=off`) for receipts and manual ro
 | v1 | monitor, fork-to-sandbox, confirm/release, integrity watcher, store API key, drills with stopwatch | done |
 | v2 | LLM proxy (journal every model reply), LLM agent network driven by free-text prompts | done |
 | v3 | quarantine poisoned sources, incident reports, live dashboard, repair from recorded conversations, rehearsal | **done** |
-| next | a second agent framework (CrewAI/LangGraph) behind the same gateway; a prompt box for judges on the dashboard | |
+| finale | operator quorum, signed receipts, session isolation, prompt box, measured scorecard | implemented |
+| next | a second agent framework (CrewAI/LangGraph) behind the same gateway | |
 
 ## Known limits
 
-- Vandalism of free text slower than the rate limit is not detected; it is undone once someone confirms it.
+- Low-volume semantic vandalism can remain below the hourly text-volume threshold. The configurable
+  cumulative detector contains at medium severity and waits for review; it does not establish malicious intent.
 - The data-leak check matches values it has seen, ignoring spaces and punctuation; encoded data passes.
-- Changes made directly in the database *while the gateway is down* are taken as the new baseline on restart.
-- The judge endpoint shows one shared demo: judges connected at the same time see each other's actions.
-- Everything that goes through the gateway is covered, and so are tracked records edited directly
-  in the database. Untracked tables edited directly (the outbox, for example) are not.
-- Records deleted directly whose API offers no way to re-create them (products) are reported, not repaired.
+- Table fingerprints detect direct edits to untracked tables, including same-row-count changes.
+  Tables without a repair recipe raise a `needs_attention` incident; they cannot be restored automatically.
+- Startup compares against persisted journal state and reports `offline-tamper`. This requires an intact
+  existing journal; the first startup must establish its baseline from a trusted store.
 - Repair needs the healthy agent's model conversation (any OpenAI-style tool-calling agent going
   through the gateway has one). Data passed between agents *inside* the network's own process
   (not through a tool) is not tracked as a read.
 - After confirmation an agent stays quarantined until reinstated. Healthy work given to it in the
   meantime is held and then dropped, so reinstate promptly.
-- The in-memory incident list resets when the gateway restarts; the journal keeps every decision.
+- A stolen valid agent key is attributed to its owner. Out-of-role behavior is flagged, but use consistent
+  with that owner's permissions is indistinguishable from legitimate use without another identity signal.
 - Free model tiers are small (Groq: 8,000 tokens a minute per model) and Gemini's free models are
   often overloaded. Fallback keeps requests flowing, but heavy back-to-back prompts will slow down.
+
+## Judge Q&A
+
+- **What if the agent bypasses the gateway?** The store rejects missing or wrong gateway credentials with HTTP 401 and logs the refusal. Agent workers do not receive the store key.
+- **What if the DB is edited directly?** Integrity scans repair tracked records, including deleted products. Untracked-table fingerprints create visible incidents requiring review where repair is unavailable.
+- **What if the gateway crashes?** Journal replay restores incidents, stopwatch times, containment and held calls; startup compares persisted state with the store before accepting it.
+- **What if there's a false positive?** Review and release the incident; held calls replay once. Partial failures stay queued, and uncertain dispatches need reconciliation.
+- **What if two agents edit the same field?** Rollback preserves later healthy writes and reports conflicts it cannot safely resolve. Independent stock increments survive field restoration.
+- **What about an irreversible email?** A 15-second delay allows cancellation before dispatch. A delivered email requires explicit follow-up; it cannot be unsent.
+- **How do I verify the journal myself?** Use `verify-journal`, or export a receipt and verify its signatures and chain offline against an independently trusted fingerprint and head.
+- **What if the LLM provider is down?** The gateway tries the configured fallback route. Console/dashboard tasks time out with an error after 120 seconds; scripted tools remain available.
+- **What if an operator is malicious?** Enable quorum so one operator token cannot authorize high-impact manual recovery or reinstatement. The host administrator remains inside the trust boundary.

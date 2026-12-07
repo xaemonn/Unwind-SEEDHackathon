@@ -42,6 +42,9 @@ class ControlClient:
     async def verify(self) -> dict[str, Any]:
         return await self._request("GET", "/control/verify")
 
+    async def receipt(self, seq: int) -> dict[str, Any]:
+        return await self._request("GET", f"/control/receipt/{seq}")
+
     async def onset(self, agent: str) -> int | None:
         return (await self._request("GET", "/control/onset", params={"agent": agent}))["onset_seq"]
 

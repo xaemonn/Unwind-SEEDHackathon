@@ -1,6 +1,7 @@
 # Unwind: project context
 
-Last updated: 2 December 2026. This covers the mentor agenda, website redesign, judge MCP server, Docker and GitHub work. See [README.md](README.md) for the core system.
+Last updated: 7 December 2026. See [README.md](README.md) for the core system and [CODEX_TASKS.md](CODEX_TASKS.md)
+for finale hardening and validation evidence. Earlier deployment and commit notes below are historical.
 
 ## Project
 
@@ -14,13 +15,13 @@ Last updated: 2 December 2026. This covers the mentor agenda, website redesign, 
 | Item | State |
 |---|---|
 | Website, dashboard, console redesign | Done and pushed |
-| Judge MCP server (14 tools) | Built; tested locally and in Docker |
-| Docker image | Built and passed the judge test (168 MB memory, 290 MB image). Built before the final UI colours |
-| GitHub | Branch `judge-mcp-and-new-ui` on `xaemonn/SEED`; `main` unchanged |
+| Judge MCP server (16 tools) | Local and container judge checks pass; eight measured faults, red-team scorecards, receipts and isolated sessions |
+| Docker image | Rebuilt with current application/UI; local container judge check passes |
+| GitHub | Finale hardening is local on `main`; no push performed. Earlier branch notes below are historical. |
 | Public hosting | **Not done.** Railway suggested; user to create it |
-| Real AI jobs (`run_task`) | **Never seen to finish.** No `.env` with keys existed when checked |
+| Real AI jobs (`run_task`) | Completed successfully in local `judge_check --task`; 120-second job timeout tested |
 | Test with a real AI assistant | Not done |
-| Full test suite | 69 of 70 on the last run; one intermittent failure (below) |
+| Full test suite | 194 passed; normal and resilience drills pass; ten finale seeds pass |
 
 Commits on the branch:
 - `3a2c780` open MCP endpoint for judges

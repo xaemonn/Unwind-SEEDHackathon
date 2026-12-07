@@ -207,6 +207,7 @@ async def test_healthy_write_of_the_same_value_is_kept(tmp_path):
 
 async def test_store_dies_in_the_middle_of_a_rollback(tmp_path):
     async with gateway_stack(tmp_path, guarded=True) as s:
+        await s.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 7})
         for sku in ("WJ-01", "WB-02", "TS-03"):
             await s.call("pricing-agent", "update_product", {"sku": sku, "changes": {"description": "bad words"}}, task="t1")
         real, down, undos = s.core.upstream.call_tool, [False], [0]
@@ -227,6 +228,76 @@ async def test_store_dies_in_the_middle_of_a_rollback(tmp_path):
         for sku, d in (("WJ-01", "Insulated, water resistant."), ("WB-02", "Soft merino wool."), ("TS-03", "Organic cotton tee.")):
             assert (await product(s, sku))["description"] == d
         assert inc.status.value == "recovered", inc.recovery
+        assert (await product(s, "TS-03"))["stock"] == 57
+        assert (await s.engine.consistency()).ok
+
+
+async def test_released_agent_repeating_the_attack_is_caught_again(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as s:
+        await s.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 3})
+        for iteration in range(2):
+            for n in range(11):
+                await s.call("pricing-agent", "update_product", {
+                    "sku": "TS-03", "changes": {"description": f"Seasonal description {iteration}-{n}"}}, task=f"round-{iteration}")
+            await s.incidents.idle()
+            incident = list(s.incidents.incidents.values())[-1]
+            assert incident.status.value == "contained"
+            if iteration == 0:
+                await s.incidents.release(incident.id)
+                approved_state = await s.state()
+            else:
+                await s.incidents.confirm(incident.id)
+        assert len(s.incidents.incidents) == 2
+        assert await s.state() == approved_state
+        assert (await product(s, "TS-03"))["stock"] == 53
+        assert (await s.engine.consistency()).ok
+
+
+async def test_restart_contained_incident_then_confirm_keeps_healthy_work(tmp_path):
+    from unwind.incidents import IncidentManager
+    from unwind.monitor import Monitor
+    async with gateway_stack(tmp_path, guarded=True) as s:
+        original = await s.state()
+        await s.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 4})
+        for n in range(11):
+            await s.call("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": f"draft {n}"}})
+        await s.incidents.idle()
+        old = list(s.incidents.incidents.values())[-1]
+        assert old.status.value == "contained"
+        core = GatewayCore(s.journal, s.core.manifests, s.upstream)
+        engine = RollbackEngine(core)
+        manager = IncidentManager(core, engine, Monitor(s.incidents.policy, s.upstream), s.incidents.policy)
+        core.guard = manager
+        manager.restore()
+        core.restore_known()
+        assert manager.get(old.id).timings() == old.timings()
+        await manager.confirm(old.id)
+        await manager.idle()
+        original["products"]["TS-03"]["stock"] += 4
+        assert await s.state() == original
+        assert (await engine.consistency()).ok
+
+
+@pytest.mark.e2e
+async def test_stolen_key_is_attributed_to_its_owner_and_bad_behavior_flagged(tmp_path):
+    from agents.scripted import GatewayAgent, dev_key
+    from scenarios.judge import System
+    system = System(tmp_path / "stolen-key")
+    await system.start()
+    try:
+        before = (await system.act("inventory-agent", "get_product", {"sku": "TS-03"}))["result"]
+        await system.act("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 2})
+        async with GatewayAgent("pricing-agent", dev_key("support-agent"), f"{system.gateway}/mcp") as impostor:
+            await impostor.call("update_product", {"sku": "TS-03", "changes": {"description": "stolen-key change"}})
+        entries = await system.control.journal(agent="support-agent")
+        assert any(e["tool"] == "update_product" for e in entries)
+        incidents = await system.control.incidents()
+        assert any(i["agent"] == "support-agent" and any(s["detector"] == "allowlist" for s in i["signals"]) for i in incidents)
+        after = (await system.act("inventory-agent", "get_product", {"sku": "TS-03"}))["result"]
+        assert after == {**before, "stock": before["stock"] + 2}
+        assert (await system.control.consistency())["ok"]
+    finally:
+        await system.stop()
 
 
 async def test_lost_answer_does_not_hide_a_write(tmp_path):
@@ -283,6 +354,17 @@ async def test_refund_tool_that_pays_someone_else_is_held_and_voided(tmp_path):
 
 
 # ---------------------------------------------------------------- edits while the gateway is down
+async def test_slow_text_volume_contains_without_automatic_confirmation(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as s:
+        for text in ("ordinary words " * 450, "different words " * 450):
+            await s.call("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": text}})
+        await s.incidents.idle()
+        [incident] = s.incidents.incidents.values()
+        assert incident.status.value == "contained"
+        assert any(signal.detector == "text_volume" and signal.severity.name == "MEDIUM" for signal in incident.signals)
+        assert len(incident.sandbox.held) == 1
+
+
 async def test_database_edit_while_the_gateway_is_down(tmp_path):
     async with gateway_stack(tmp_path, guarded=True) as s:
         await s.call("pricing-agent", "update_product", {"sku": "WJ-01", "changes": {"price_paise": 450000}})

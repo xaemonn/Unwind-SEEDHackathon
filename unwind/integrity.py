@@ -68,8 +68,10 @@ class IntegrityWatcher:
             self._baselined.add(recipe.type)
             self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
                 "action": "baseline", "type": recipe.type, "records": dict(items)})
+        if covered:
+            await self.scan_once(detected_by="offline-tamper")
 
-    async def scan_once(self) -> list[Finding]:
+    async def scan_once(self, *, detected_by: str = "scan") -> list[Finding]:
         findings: list[Finding] = []
         for recipe in self.core.manifests.resources.values():
             items = await self._list(recipe)
@@ -79,17 +81,21 @@ class IntegrityWatcher:
             seen = set()
             for key, item in items:
                 seen.add(key)
-                found = await self._check(key, item, detected_by="scan", lock_held=False)
+                found = await self._check(key, item, detected_by=detected_by, lock_held=False)
                 if found:
                     batch.append(found)
             for key, record in list(self.core.known.items()):  # tracked records that vanished
                 if record is not None and key not in seen and recipe.parse(key) is not None:
-                    found = await self._check(key, None, detected_by="scan", lock_held=False)
+                    found = await self._check(key, None, detected_by=detected_by, lock_held=False)
                     if found:
                         batch.append(found)
             findings.extend(batch)
         if findings:
-            self._report(findings, "scan")  # one pass, one incident: a red team's edits arrive together
+            if detected_by == "offline-tamper":
+                for finding in findings:
+                    self._report([finding], detected_by)
+            else:
+                self._report(findings, detected_by)
         return findings
 
     async def run(self) -> None:

@@ -158,6 +158,12 @@ class IncidentManager:
         self._forgiven: dict[str, float] = {}  # agent -> when an operator last released or reinstated it
 
     # ------------------------------------------------------------------ guard hooks (called by the core)
+    def active(self, agent: str) -> bool:
+        return self.mode(agent) is AgentMode.ACTIVE
+
+    def permitted_tools(self, agent: str) -> frozenset[str] | None:
+        return self.policy.for_agent(agent).tools
+
     def extra_tools(self, agent: str) -> list[types.Tool]:
         return [types.Tool(name=h.name, description=h.description, inputSchema=h.input_schema)
                 for h in self.policy.honeypots.values()]
@@ -172,6 +178,8 @@ class IncidentManager:
             return self.core.refuse(agent, name, args, m, meta, str(exc))
         if signals:
             await self._raise(agent, signals)
+        if m.effect is Effect.READ and any(s.detector == "allowlist" for s in signals):
+            return self.core.refuse(agent, name, args, m, meta, f"{name} is not permitted for {agent}")
         incident = self._open.get(agent)
         if incident is not None and incident.sandbox is not None:
             result, entry = await incident.sandbox.call(name, args, m, meta)
@@ -213,7 +221,9 @@ class IncidentManager:
             incident = self._open.get(agent)
             if incident is None:
                 self._exposures[agent].extend(s for s in signals if s.detector == "injection")
-                if max(s.severity for s in signals) < self.policy.response.contain_at:
+                if max(s.severity for s in signals) < self.policy.response.contain_at and not any(
+                    s.detector == "text_volume" for s in signals
+                ):
                     return
                 incident = self._contain(agent, [*self._exposures[agent], *signals])
             else:
@@ -226,7 +236,8 @@ class IncidentManager:
         signals = []
         for entry, _, detected in findings:
             fields = changed_fields(entry.before, entry.after) or ["the whole record"]
-            signal = Signal("integrity", Severity.CRITICAL, OUT_OF_BAND, None,
+            detector = "offline-tamper" if detected_by == "offline-tamper" else "integrity"
+            signal = Signal(detector, Severity.CRITICAL, OUT_OF_BAND, None,
                             f"{entry.resource} changed without going through the gateway ({', '.join(fields)})",
                             {"resource": entry.resource, "before": entry.before, "after": entry.after, "detected_by": detected_by},
                             entry_seq=entry.seq, ts=detected)
@@ -319,7 +330,7 @@ class IncidentManager:
 
     def _conclusive(self, incident: Incident) -> bool:
         r = self.policy.response
-        meaningful = [s for s in incident.signals if s.severity >= Severity.MEDIUM]
+        meaningful = [s for s in incident.signals if s.severity >= Severity.MEDIUM and s.detector != "text_volume"]
         # An honest burst trips the rate limit on every extra write: the same weak detector firing
         # again is not new evidence, so rate signals can contain an agent but never confirm it alone.
         repeats = [s for s in meaningful if s.severity >= Severity.HIGH and s.detector != "rate"]
@@ -434,7 +445,12 @@ class IncidentManager:
             if incident.status is not Status.CONTAINED:  # decided while we waited
                 raise IncidentError(f"{incident_id} is {incident.status.value}; only a contained incident can be released")
             assert incident.sandbox is not None
-            incident.released = await incident.sandbox.release(self.core.execute_real)
+            incident.released.extend(await incident.sandbox.release(self.core.execute_real))
+            if incident.sandbox.held:
+                self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
+                    "action": "release_incomplete", "incident": incident.id, "subject": incident.agent,
+                    "by": by, "replayed": incident.released})
+                raise IncidentError(f"{incident.id} release is incomplete; held calls remain. Inspect replay errors before retrying.")
             incident.status = Status.RELEASED
             incident.t_resolved = self._clock()
             incident.resolved_by = by

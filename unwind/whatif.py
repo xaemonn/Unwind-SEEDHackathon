@@ -33,7 +33,7 @@ class AgentVerdict:
 
 
 def _contains(policy: Policy, history: list[Signal]) -> bool:
-    return any(s.severity >= policy.response.contain_at for s in history)
+    return any(s.severity >= policy.response.contain_at or s.detector == "text_volume" for s in history)
 
 
 async def replay(
@@ -62,7 +62,8 @@ async def replay(
             v.signals[s.detector] = v.signals.get(s.detector, 0) + 1
         if v.would_contain_at is None and _contains(policy, found):
             v.would_contain_at = e.seq
-            v.would_contain_by = sorted({s.detector for s in found if s.severity >= policy.response.contain_at})
+            v.would_contain_by = sorted({s.detector for s in found
+                                         if s.severity >= policy.response.contain_at or s.detector == "text_volume"})
     for agent, (incident, seq) in actual.items():
         v = verdicts.setdefault(agent, AgentVerdict(agent, 0))
         v.actual_incident, v.actual_contained_at = incident, seq

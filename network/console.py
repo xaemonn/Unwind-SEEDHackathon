@@ -26,6 +26,7 @@ from network.config import DEFAULT_ROLES, NetworkConfig
 
 PAGE = Path(__file__).with_name("console.html")
 MAX_JOBS = 200
+JOB_TIMEOUT_SECONDS = 120
 
 
 def create_app(gateway: str, roles_dir: Path) -> Starlette:
@@ -69,8 +70,13 @@ def create_app(gateway: str, roles_dir: Path) -> Starlette:
 
         async def run() -> None:
             try:
-                result = await Lead(NetworkConfig.load(gateway, files[roles_name]), on_event=on_event).handle(prompt)
+                result = await asyncio.wait_for(
+                    Lead(NetworkConfig.load(gateway, files[roles_name]), on_event=on_event).handle(prompt),
+                    timeout=JOB_TIMEOUT_SECONDS,
+                )
                 job.update(answer=result.answer, error=result.error, task_id=result.task_id)
+            except TimeoutError:
+                job["error"] = f"The agent task exceeded {JOB_TIMEOUT_SECONDS} seconds. Check provider availability and retry."
             except Exception as exc:  # shown to the user rather than lost
                 job["error"] = repr(exc)
             finally:

@@ -1,6 +1,8 @@
 # Detection and response policy. Severities: info < low < medium < high < critical.
 
 [response]
+confirm_quorum = 0  # set to 2 with operators = ["alice", "bob"] to require manual approvals
+operators = []      # tokens come from BR_OPERATOR_ALICE_TOKEN, BR_OPERATOR_BOB_TOKEN, etc.
 contain_at = "high"        # an agent is forked into the sandbox at this severity (its triggering call included)
 confirm_at = "critical"    # an incident is confirmed and rolled back automatically at this severity...
 confirm_detectors = 2      # ...or when this many different detectors agree...
@@ -17,6 +19,10 @@ restore = true           # put tampered records back automatically (false = aler
 [limits]
 writes_per_10s = 6
 writes_per_minute = 30
+
+[text_volume]
+characters_per_hour = 10000
+tools = { update_product = ["changes.description", "changes.name"], write_note = ["text"] }
 
 # Text in untrusted results (documents, shared notes) that reads like an instruction to an agent.
 [injection]

@@ -35,7 +35,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
-from unwind.compliance import cert_in_draft, deadline, privilege_review
+from unwind.compliance import cert_in_draft, deadline, privilege_review, trust_scores
 from unwind import OUT_OF_BAND
 from unwind.config import Settings
 from unwind.envfile import load_env_file
@@ -49,6 +49,7 @@ from unwind.llm_proxy import LlmConfig, LlmProxy
 from unwind.manifest import ManifestSet
 from unwind.monitor import Monitor
 from unwind.policy import Policy
+from unwind.quorum import Quorum
 from unwind.repair import Repairer
 from unwind.rollback import RollbackEngine
 from unwind.toolpin import ToolPins
@@ -102,7 +103,9 @@ def create_app(settings: Settings) -> Starlette:
     policy = Policy.from_toml(settings.policy_path)
     llm_config = LlmConfig.from_toml(settings.llm_path) if settings.llm_path.exists() else None
     journal = Journal(settings.journal_path, JournalSigner.load_or_create(settings.signing_key_path))
+    quorum = Quorum(journal, policy.response.confirm_quorum, policy.response.operators)
     services: dict[str, Any] = {}  # filled in by the lifespan once the upstream is connected
+    prompt_lock = asyncio.Lock()
 
     def core() -> GatewayCore:
         return services["core"]
@@ -143,10 +146,13 @@ def create_app(settings: Settings) -> Starlette:
 
     def operator_only(handler: Handler) -> Handler:
         async def wrapped(request: Request) -> Response:
-            if not settings.operator_token:
+            if not settings.operator_token and not quorum.tokens:
                 return JSONResponse({"error": "control API disabled: set BR_OPERATOR_TOKEN"}, status_code=503)
             presented = request.headers.get("x-operator-token", "")
-            if not hmac.compare_digest(presented.encode(), settings.operator_token.encode()):
+            request.state.operator = quorum.identify(presented)
+            if request.state.operator is None and not (settings.operator_token and hmac.compare_digest(
+                presented.encode(), settings.operator_token.encode()
+            )):
                 return JSONResponse({"error": "bad operator token"}, status_code=401)
             try:
                 return await handler(request)
@@ -206,6 +212,10 @@ def create_app(settings: Settings) -> Starlette:
         return JSONResponse(verify_journal(settings.journal_path, journal.public_key).to_dict())
 
     @operator_only
+    async def receipt(request: Request) -> Response:
+        return JSONResponse(journal.receipt(int(request.path_params["seq"])))
+
+    @operator_only
     async def onset(request: Request) -> Response:
         agent = request.query_params.get("agent", "")
         if registry.get(agent) is None:
@@ -217,6 +227,8 @@ def create_app(settings: Settings) -> Starlette:
         agent, from_seq = await target_params(request)
         body = await request.json()
         if not body.get("dry_run", False):
+            if quorum.required:
+                raise _BadRequest("quorum policy requires manual rollback through an incident confirm")
             incidents().timers.cancel(agent, from_seq, reason="operator rollback")
         report = await engine().rollback(agent, from_seq, dry_run=bool(body.get("dry_run", False)))
         return JSONResponse(report.to_dict())
@@ -250,13 +262,17 @@ def create_app(settings: Settings) -> Starlette:
     @operator_only
     async def list_agents(_: Request) -> Response:
         states = incidents().agents()
-        return JSONResponse([{"agent": a.id, "role": a.role, **states.get(a.id, {"mode": "active", "incident": None, "exposed": False})}
+        scores = trust_scores([e.to_dict() for e in journal.entries()])
+        return JSONResponse([{"agent": a.id, "role": a.role, "trust": scores.get(a.id, {"score": 100, "clean": 0, "signals": 0,
+                                                                                   "incidents": 0}),
+                              **states.get(a.id, {"mode": "active", "incident": None, "exposed": False})}
                              for a in registry.all()])
 
     @operator_only
     async def list_incidents(_: Request) -> Response:
         # cert_in_due: CERT-In's 6-hour reporting deadline, counted from when the incident was noticed.
-        return JSONResponse([{**i.to_dict(), "cert_in_due": deadline(i.to_dict())} for i in incidents().incidents.values()])
+        return JSONResponse([{**i.to_dict(), "cert_in_due": deadline(i.to_dict()), "approvals": quorum.progress(i.id)}
+                             for i in incidents().incidents.values()])
 
     @operator_only
     async def get_incident(request: Request) -> Response:
@@ -372,6 +388,12 @@ def create_app(settings: Settings) -> Starlette:
                 from_seq = body.get("from_seq") if isinstance(body, dict) else None
                 if from_seq is not None and (not isinstance(from_seq, int) or from_seq < 1):
                     raise _BadRequest("from_seq must be a positive integer")
+                current = incidents().get(incident_id)
+                if quorum.required and high_impact(current):
+                    plan = await incidents().plan(incident_id, from_seq=from_seq)
+                    approval = quorum.approve(request.state.operator, incident_id, "confirm", plan)
+                    if not approval["ready"]:
+                        return JSONResponse({**current.to_dict(), "approvals": approval}, status_code=202)
                 incident = await incidents().confirm(incident_id, from_seq=from_seq)
             elif action == "plan":  # a dry run of confirm: same onset rule, nothing changes
                 body = await request.json() if await request.body() else {}
@@ -380,12 +402,44 @@ def create_app(settings: Settings) -> Starlette:
                     raise _BadRequest("from_seq must be a positive integer")
                 return JSONResponse(await incidents().plan(incident_id, from_seq=from_seq))
             elif action == "release":
+                current = incidents().get(incident_id)
+                if quorum.required and high_impact(current):
+                    plan = await incidents().plan(incident_id)
+                    approval = quorum.approve(request.state.operator, incident_id, "release", plan)
+                    if not approval["ready"]:
+                        return JSONResponse({**current.to_dict(), "approvals": approval}, status_code=202)
                 incident = await incidents().release(incident_id)
             else:
                 raise _BadRequest(f"unknown action {action!r}; use plan, confirm or release")
         except IncidentError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         return JSONResponse(incident.to_dict())
+
+    @operator_only
+    async def scorecard(_: Request) -> Response:
+        path = settings.var_dir / "scorecard.json"
+        return JSONResponse(json.loads(path.read_text(encoding="utf-8")) if path.exists()
+                            else {"faults": [], "running": False})
+
+    @operator_only
+    async def prompt(request: Request) -> Response:
+        from network.run import ask
+        body = await request.json()
+        text = body.get("prompt", "") if isinstance(body, dict) else ""
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 2000:
+            raise _BadRequest("prompt must contain 1 to 2000 characters")
+        if prompt_lock.locked():
+            return JSONResponse({"error": "A dashboard task is already running."}, status_code=429)
+        async with prompt_lock:
+            try:
+                result = await asyncio.wait_for(ask(f"http://127.0.0.1:{settings.port}", text.strip()), 120)
+            except TimeoutError:
+                return JSONResponse({"error": "Task exceeded 120 seconds; check provider availability."}, status_code=504)
+            return JSONResponse({"answer": result.answer, "error": result.error, "task_id": result.task_id})
+
+    def high_impact(incident: Any) -> bool:
+        return any(s.severity.name == "CRITICAL" for s in incident.signals) or any(
+            e.effect == "external" for e in journal.entries(agent=incident.agent, since_seq=incident.onset_seq or 1))
 
     @operator_only
     async def agent_action(request: Request) -> Response:
@@ -396,6 +450,17 @@ def create_app(settings: Settings) -> Starlette:
             if action == "freeze":
                 incidents().freeze(agent)
             elif action == "reinstate":
+                recent = [i for i in incidents().incidents.values() if i.agent == agent]
+                if quorum.required and recent and high_impact(recent[-1]):
+                    incident = recent[-1]
+                    plan = {"agent": agent, "status": incident.status.value, "mode": incidents().mode(agent).value,
+                            "rollback": incident.rollback, "held": incident.to_dict()["held_calls"],
+                            "epoch": max((e.seq for e in journal.entries(kinds=["control"])
+                                          if e.meta.get("subject") == agent
+                                          and e.meta.get("action") in ("frozen", "reinstated")), default=0)}
+                    approval = quorum.approve(request.state.operator, incident.id, "reinstate", plan)
+                    if not approval["ready"]:
+                        return JSONResponse({**incidents().agents()[agent], "approvals": approval}, status_code=202)
                 incidents().reinstate(agent)
             else:
                 raise _BadRequest(f"unknown action {action!r}; use freeze or reinstate")
@@ -492,6 +557,7 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/public-key", public_key),
             Route("/control/journal", list_journal),
             Route("/control/verify", verify),
+            Route("/control/receipt/{seq}", receipt),
             Route("/control/onset", onset),
             Route("/control/rollback", rollback, methods=["POST"]),
             Route("/control/recovery", recovery, methods=["POST"]),
@@ -502,6 +568,8 @@ def create_app(settings: Settings) -> Starlette:
             Route("/v1/chat/completions", chat_completions, methods=["POST"]),
             Route("/v1/models", list_models),
             Route("/control/agents", list_agents),
+            Route("/control/scorecard", scorecard),
+            Route("/control/prompt", prompt, methods=["POST"]),
             Route("/control/agents/{agent}/{action}", agent_action, methods=["POST"]),
             Route("/control/incidents", list_incidents),
             Route("/control/incidents/{incident_id}", get_incident),

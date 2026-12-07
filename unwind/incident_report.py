@@ -13,6 +13,7 @@ from typing import Any
 
 from unwind.records import changed_fields
 from unwind.report import value
+from unwind.compliance import owasp_mapping
 
 MAX_TIMELINE_ROWS = 120
 
@@ -111,6 +112,9 @@ def render(
         out += [f"Onset: journal **#{incident['onset_seq']}**, {incident['onset_reason']}. Everything {incident['agent']} "
                 f"changed from there was examined.", ""]
 
+    out += ["## OWASP mapping", "", "| Detector | Agentic 2026 | LLM 2026 |", "|---|---|---|"]
+    out += [f"| {row['detector']} | {row['agentic']} | {row['llm']} |" for row in owasp_mapping(incident["detectors"])]
+    out += ["", "Mappings describe relevant risk categories and do not certify compliance.", ""]
     out += ["## Stopwatch", "", "| onset -> detect | detect -> contain | detect -> resolved | onset -> resolved |",
             "|---|---|---|---|",
             f"| {_secs(t['onset_to_detect_s'])} | {_secs(t['detect_to_contain_s'])} | {_secs(t['detect_to_resolved_s'])} | "

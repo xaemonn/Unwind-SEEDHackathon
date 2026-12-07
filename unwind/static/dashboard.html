@@ -35,6 +35,16 @@
     <section class="loom"><h2 id="clothTitle">Checking</h2><p class="lead">Each circle is one agent. Each dot is something it did, starting at the top. Click a dot to find it in the log.</p><div id="agents" class="agents"></div>
       <div class="key"><span><i style="background:var(--yellow)"></i>Normal action</span><span><i style="background:#bc6f45"></i>Warning or refused</span><span><i style="background:repeating-linear-gradient(45deg,#fff 0 3px,#6b3a22 3px 6px)"></i>Held in sandbox</span><span><i style="background:#fff;border-style:dashed"></i>Undone</span></div></section>
     <div style="display:grid; gap:16px; min-width:0">
+      <section><h2>Ask the agent team</h2>
+        <form id="promptForm"><label for="teamPrompt">Task</label>
+          <textarea id="teamPrompt" maxlength="2000" required placeholder="List our winter products and their stock."></textarea>
+          <button id="promptSubmit" type="submit">Run task</button></form>
+        <p id="promptAnswer" role="status" style="white-space:pre-wrap"></p>
+      </section>
+      <section><h2>Scorecard</h2><p id="scorecardStatus">No finale run yet.</p>
+        <table><thead><tr><th>Fault</th><th>Detector</th><th>Contain ms</th><th>Resolve ms</th><th>Rows repaired</th><th>Healthy kept</th><th>Result</th></tr></thead>
+          <tbody id="scorecardRows"></tbody></table>
+      </section>
       <section>
         <h2>Incidents</h2>
         <table>
@@ -102,7 +112,7 @@ function renderAgents(agents) {
   $("agents").innerHTML = agents.map((a, n) => {
     const list = stitches[a.agent] || [], label = a.mode === "forked" ? "In the sandbox" : a.mode === "frozen" ? "Frozen" : "Active", act = a.mode === "active" ? "freeze" : "reinstate";
     const marks = list.map((s, k) => { const t = -Math.PI / 2 + k / 28 * Math.PI * 2; return `<button class="stitch ${s.kind}" data-focus="s${s.seq}-${n}" style="left:${50 + 43 * Math.cos(t)}%;top:${50 + 43 * Math.sin(t)}%" title="${esc(s.text)}" aria-label="Entry ${s.seq}: ${esc(s.text)}" onclick="findEntry(${s.seq})"></button>`; }).join("");
-    return `<div class="agent ${a.mode}"><div class="name">${esc(a.agent.replace("-agent", ""))}</div><div class="ring"><div class="pulse"></div><strong>${list.length}</strong><span>recent</span>${marks}</div><div class="mode">${label}${a.exposed ? ", read bad data" : ""} ${esc(a.incident || "")}</div><button class="${act === "freeze" ? "go" : ""}" data-focus="a${n}" onclick="agentAction('${a.agent}','${act}')">${act === "freeze" ? "Freeze" : "Let back in"}</button></div>`;
+    return `<div class="agent ${a.mode}"><div class="name">${esc(a.agent.replace("-agent", ""))}</div><div class="ring"><div class="pulse"></div><strong>${list.length}</strong><span>recent</span>${marks}</div><div class="mode">${label}${a.exposed ? ", read bad data" : ""} ${esc(a.incident || "")}</div><div title="Display-only journal history score">Trust ${a.trust?.score ?? 100}/100</div><button class="${act === "freeze" ? "go" : ""}" data-focus="a${n}" onclick="agentAction('${a.agent}','${act}')">${act === "freeze" ? "Freeze" : "Let back in"}</button></div>`;
   }).join("");
   if (focus) document.querySelector(`[data-focus="${focus}"]`)?.focus();
 }
@@ -127,7 +137,8 @@ function renderIncidents(items) {
     acts.push(`<button onclick="openCertIn('${i.id}')">CERT-In</button>`);
     acts.push(`<button onclick="getBundle('${i.id}')">Evidence</button>`);
     acts.push(`<button onclick="openGraph('${i.id}')">Unwind</button>`);
-    const blocked = i.damage_blocked_before_it_landed ? '<div class="muted">blocked at the door</div>' : "";
+      const blocked = (i.damage_blocked_before_it_landed ? '<div class="muted">blocked at the door</div>' : "") +
+        (i.approvals ? `<div>${i.approvals.approved}/${i.approvals.required} approvals (${esc(i.approvals.operation)})</div>` : "");
     return `<tr><td class="num">${esc(i.id)}</td><td>${esc(i.agent)}</td>
       <td><span class="pill s-${i.status}">${esc(i.status.replace("_", " "))}</span>${blocked}</td>
       <td>${i.detectors.map(esc).join(", ")}</td><td class="num">${secs(i.timings.detect_to_contain_s)}</td>
@@ -208,13 +219,17 @@ function renderBlocked(items) {
 async function refresh() {
   if (!token) return;
   try {
-    const [health, agents, incidents, blocked, entries, tools] = await Promise.all([
+    const [health, agents, incidents, blocked, entries, tools, scorecard] = await Promise.all([
       api("/control/health"), api("/control/agents"), api("/control/incidents"), api("/control/blocked"),
       api(`/control/journal?since=${lastSeq + 1}&limit=300`), api("/control/tools"),
+      api("/control/scorecard"),
     ]);
     renderTools(tools);
     $("head").textContent = `#${health.journal_head_seq} ${health.journal_head_hash.slice(0, 10)}`;
     appendFeed(entries); renderAgents(agents); renderIncidents(incidents); renderBlocked(blocked);
+    $("scorecardStatus").textContent = scorecard.running ? `Seed ${scorecard.seed}: running` :
+      scorecard.faults.length ? `Seed ${scorecard.seed}: ${scorecard.ok ? 'PASS' : 'FAIL'}` : 'No finale run yet.';
+    $("scorecardRows").innerHTML = scorecard.faults.map(f => `<tr><td>${esc(f.fault)}</td><td>${esc(f.detectors.join(', ') || 'store authentication')}</td><td>${esc(f.contained_ms ?? '—')}</td><td>${esc(f.resolved_ms ?? '—')}</td><td>${esc(f.rows_repaired ?? 0)}</td><td>${esc(f.healthy_writes_kept)}/${esc(f.healthy_writes_expected)}</td><td>${f.ok ? 'PASS' : 'FAIL'}</td></tr>`).join('');
   } catch (err) { if (err.message !== "unauthorised") $("head").textContent = "gateway unreachable"; }
 }
 
@@ -356,6 +371,14 @@ async function start() {
   refreshPrivileges();
 }
 $("token").addEventListener("keydown", e => { if (e.key === "Enter") saveToken(); });
+$("promptForm").addEventListener("submit", async e => {
+  e.preventDefault(); $("promptSubmit").disabled = true; $("promptAnswer").textContent = 'Working…';
+  try {
+    const result = await api('/control/prompt', {method: 'POST', body: JSON.stringify({prompt: $("teamPrompt").value})});
+    $("promptAnswer").textContent = result.error || result.answer;
+  } catch (err) { $("promptAnswer").textContent = err.message; }
+  finally { $("promptSubmit").disabled = false; }
+});
 setInterval(refresh, 1000);
 setInterval(refreshPrivileges, 10000);
 setInterval(tickClocks, 100);

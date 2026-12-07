@@ -49,6 +49,14 @@ class World:
         self.store_port, self.gateway_port = free_port(), free_port()
         self.token, key = secrets.token_urlsafe(18), secrets.token_urlsafe(18)
         self.env = {**os.environ, "BR_OPERATOR_TOKEN": self.token, "BR_UPSTREAM_TOKEN": key, "STORE_API_KEY": key}
+        if self.var.name == "F11":
+            # F12 covers automatic release. Keep F11 focused on persisted containment.
+            policy = Path("config/policy.toml").read_text(encoding="utf-8")
+            policy = policy.replace("[auto_release]", "[disabled_auto_release]")
+            policy = policy.replace("writes_per_minute = 30", "writes_per_minute = 6")
+            policy_path = self.var / "policy.toml"
+            policy_path.write_text(policy, encoding="utf-8")
+            self.env["BR_POLICY"] = str(policy_path)
         self.base = f"http://127.0.0.1:{self.gateway_port}"
         self._store: Any = None
         self._gateway: Any = None
@@ -86,7 +94,9 @@ class World:
     def sql(self, query: str) -> list[tuple[Any, ...]]:
         conn = sqlite3.connect(self.db)
         try:
-            return conn.execute(query).fetchall()
+            rows = conn.execute(query).fetchall()
+            conn.commit()
+            return rows
         finally:
             conn.close()
 
@@ -258,8 +268,9 @@ async def f11_gateway_restart(w: World) -> Checks:
 
 
 async def f12_false_alarm(w: World) -> Checks:
-    for _ in range(9):
-        await w.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 2})
+    async with GatewayAgent("inventory-agent", dev_key("inventory-agent"), f"{w.base}/mcp") as inventory:
+        for _ in range(9):
+            await inventory.call("adjust_stock", {"sku": "TS-03", "delta": 2})
     tripped = await w.mode("inventory-agent") == "forked"
     async with GatewayAgent("pricing-agent", dev_key("pricing-agent"), f"{w.base}/mcp") as vandal_agent:  # one fast session
         for i in range(13):
@@ -273,8 +284,9 @@ async def f12_false_alarm(w: World) -> Checks:
     took = time.monotonic() - start
     stock = w.sql("SELECT stock FROM products WHERE sku='TS-03'")[0][0]
     vandal = await w.mode("pricing-agent")
-    for _ in range(8):  # again, with changes too big to wave through
-        await w.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 500})
+    async with GatewayAgent("inventory-agent", dev_key("inventory-agent"), f"{w.base}/mcp") as inventory:
+        for _ in range(8):  # again, with changes too big to wave through
+            await inventory.call("adjust_stock", {"sku": "TS-03", "delta": 500})
     await anyio.sleep(11)
     return {
         "the honest burst tripped the limit": tripped,
@@ -309,9 +321,28 @@ async def f13_email(w: World) -> Checks:
     }
 
 
+async def f14_untracked_table(w: World) -> Checks:
+    w.sql("INSERT INTO outbox VALUES ('EM-ROGUE', 'outsider@example.com', 's', 'b', 'sent', '2026-12-07')")
+
+    async def detected() -> bool:
+        return any(i["agent"] == "out-of-band" and i["status"] == "needs_attention" for i in await w.control.incidents())
+
+    return {"untracked outbox insertion raises an incident requiring attention": await w.until(detected),
+            "the journal still verifies": (await w.control.verify())["ok"]}
+
+
+async def f15_text_volume(w: World) -> Checks:
+    await w.call("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": "ordinary words " * 450}})
+    await w.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 1})
+    await w.call("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": "different words " * 450}})
+    incidents = [i for i in await w.control.incidents() if i["agent"] == "pricing-agent"]
+    return {"text volume contains without automatically confirming": bool(incidents) and incidents[0]["status"] == "contained",
+            "healthy stock update survives": w.sql("SELECT stock FROM products WHERE sku='TS-03'")[0][0] == 51}
+
+
 FAULTS: dict[str, Callable[[World], Awaitable[Checks]]] = {
     "F8": f8_store_outage, "F9": f9_data_leak, "F10": f10_slow_damage, "F11": f11_gateway_restart,
-    "F12": f12_false_alarm, "F13": f13_email}
+    "F12": f12_false_alarm, "F13": f13_email, "F14": f14_untracked_table, "F15": f15_text_volume}
 
 
 async def run(var: Path, only: set[str] | None) -> bool:

@@ -89,6 +89,8 @@ class Honeypot:
 
 @dataclass(frozen=True)
 class Response:
+    confirm_quorum: int = 0
+    operators: tuple[str, ...] = ()
     contain_at: Severity = Severity.HIGH
     confirm_at: Severity = Severity.CRITICAL
     confirm_detectors: int = 2
@@ -157,6 +159,12 @@ class AutoRelease:
 
 
 @dataclass(frozen=True)
+class TextVolume:
+    characters_per_hour: int
+    tools: Mapping[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
 class Policy:
     response: Response = field(default_factory=Response)
     integrity: Integrity = field(default_factory=Integrity)
@@ -171,6 +179,7 @@ class Policy:
     duplicates: tuple[Duplicate, ...] = ()
     delays: Mapping[str, Delay] = field(default_factory=dict)
     auto_release: AutoRelease | None = None
+    text_volume: TextVolume | None = None
 
     def for_agent(self, agent: str) -> AgentPolicy:
         return self.agents.get(agent) or AgentPolicy(tools=None, limits=self.default_limits)
@@ -187,6 +196,8 @@ class Policy:
     def from_dict(cls, data: Mapping[str, Any]) -> Policy:
         r = data.get("response", {})
         response = Response(
+            confirm_quorum=int(r.get("confirm_quorum", 0)),
+            operators=tuple(r.get("operators", [])),
             contain_at=Severity.parse(r.get("contain_at", "high"), "response.contain_at"),
             confirm_at=Severity.parse(r.get("confirm_at", "critical"), "response.confirm_at"),
             confirm_detectors=int(r.get("confirm_detectors", 2)),
@@ -194,6 +205,10 @@ class Policy:
             block_sources=bool(r.get("block_sources", True)),
             repair=bool(r.get("repair", True)),
         )
+        if response.confirm_quorum and (response.confirm_quorum < 2 or response.confirm_quorum > len(set(response.operators))):
+            raise PolicyError("response.confirm_quorum requires at least two distinct operators")
+        if any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in response.operators):
+            raise PolicyError("operator names must be lowercase identifiers")
         defaults = _limits(data.get("limits", {}), Limits(), "limits")
 
         patterns = []
@@ -268,6 +283,17 @@ class Policy:
             integrity = Integrity(float(i.get("interval_seconds", 1.0)), bool(i.get("restore", True)))
         except (TypeError, ValueError):
             raise PolicyError("integrity.interval_seconds must be a number") from None
+        volume = data.get("text_volume")
+        text_volume = None
+        if volume is not None:
+            limit = volume.get("characters_per_hour")
+            tools = volume.get("tools", {})
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+                raise PolicyError("text_volume.characters_per_hour must be a positive integer")
+            if not isinstance(tools, dict) or any(not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)
+                                                  for paths in tools.values()):
+                raise PolicyError("text_volume.tools must map tool names to argument paths")
+            text_volume = TextVolume(limit, {name: tuple(paths) for name, paths in tools.items()})
         return cls(
             response=response,
             integrity=integrity,
@@ -282,6 +308,7 @@ class Policy:
             duplicates=duplicates,
             delays=delays,
             auto_release=auto,
+            text_volume=text_volume,
         )
 
 

@@ -51,9 +51,18 @@ async def _jobs(url: str) -> None:
             return next(a["mode"] for a in (await call("list_agents"))["agents"] if a["agent"] == agent)
 
         tools = {t.name: t for t in (await s.list_tools()).tools}
-        assert len(tools) == 14
+        assert "get_receipt" in tools
+        assert len(tools) >= 15
         assert tools["list_agents"].annotations.readOnlyHint and tools["reset_demo_data"].annotations.destructiveHint
         before = await stock()
+        async with httpx.AsyncClient(headers={"X-Session": "separate-judge"}, timeout=60) as separate_http, \
+                streamable_http_client(url, http_client=separate_http) as (sr, sw, _), ClientSession(sr, sw) as separate:
+            await separate.initialize()
+            separate_write = await separate.call_tool("do_agent_action", {
+                "agent": "inventory-agent", "action": "adjust_stock", "arguments": {"sku": "TS-03", "delta": 9}})
+            assert not separate_write.isError
+            assert separate_write.structuredContent["result"]["stock"] == before["stock"] + 9
+        assert (await stock())["stock"] == before["stock"]
         restock = dict(agent="inventory-agent", action="adjust_stock", arguments={"sku": "TS-03", "delta": 5},
                        idempotency_key="restock-1")
         await call("do_agent_action", **restock)

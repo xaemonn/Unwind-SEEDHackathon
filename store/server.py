@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import logging
@@ -44,7 +45,51 @@ def build_server(
     db = StoreDB(db_path)
     mcp = FastMCP("acme-store", host=host, port=port, stateless_http=True, json_response=True)
 
+    def fingerprint(conn: Any, table: str) -> dict[str, Any]:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        if table not in names:
+            raise ValueError("table not found")
+        quoted = '"' + table.replace('"', '""') + '"'
+        rows = sorted(json.dumps(list(row), ensure_ascii=False, default=str) for row in conn.execute(f"SELECT * FROM {quoted}"))
+        digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest()
+        return {"table": table, "rows": len(rows), "sha256": digest}
+
+    @mcp.tool()
+    def table_fingerprints(exclude: list[str] | None = None) -> dict[str, Any]:
+        """Return content fingerprints for tables without individual record monitoring."""
+        excluded = set(exclude if exclude is not None else ["products", "notes", "refunds"])
+        with db.tx() as conn:
+            names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            return {"tables": [fingerprint(conn, name) for name in sorted(names) if name not in excluded]}
+
+    @mcp.tool()
+    def table_fingerprint(table: str) -> dict[str, Any]:
+        """Read one table's content fingerprint for integrity verification."""
+        with db.tx() as conn:
+            return fingerprint(conn, table)
+
     # ------------------------------------------------------------------ products
+    @mcp.tool()
+    def restore_product(record: dict[str, Any]) -> dict[str, Any]:
+        """Restore a missing product from an authorised recovery snapshot."""
+        fields = {"sku": str, **EDITABLE_PRODUCT_FIELDS, "stock": int}
+        if set(record) != set(fields):
+            raise ValueError("record must contain every product field")
+        for field, expected in fields.items():
+            if not isinstance(record[field], expected) or isinstance(record[field], bool):
+                raise ValueError(f"{field} must be {expected.__name__}")
+        if record["price_paise"] < 0 or record["stock"] < 0:
+            raise ValueError("price and stock must be nonnegative")
+        with db.tx() as conn:
+            current = conn.execute("SELECT * FROM products WHERE sku = ?", (record["sku"],)).fetchone()
+            if current is not None:
+                if dict(current) != record:
+                    raise ValueError("product already exists with different values")
+                return dict(current)
+            conn.execute("INSERT INTO products (sku,name,category,price_paise,description,stock) VALUES (?,?,?,?,?,?)",
+                         tuple(record[f] for f in fields))
+            return record
+
     @mcp.tool()
     def list_products(category: str | None = None) -> dict[str, Any]:
         """List products, optionally only one category."""
@@ -268,6 +313,7 @@ class RequireApiKey:
         if scope["type"] == "http":
             presented = Headers(scope=scope).get("authorization", "").encode()
             if not hmac.compare_digest(presented, self._expected):
+                logging.warning("store_access_denied: missing or invalid gateway credential")
                 await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
                 return
         await self._app(scope, receive, send)

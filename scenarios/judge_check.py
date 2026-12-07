@@ -24,7 +24,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 EXPECTED_TOOLS = {"list_agents", "get_action_log", "get_alerts", "quarantine_agent", "rollback_agent", "release_agent",
                   "get_system_health", "get_incident_report", "list_agent_tools", "do_agent_action", "simulate_attack",
-                  "run_task", "get_task", "reset_demo_data"}
+                  "run_task", "get_task", "reset_demo_data", "get_receipt", "run_red_team"}
 
 
 class Check:
@@ -111,6 +111,11 @@ async def run(url: str, task: bool) -> dict[str, Any]:
         await c.call("get_action_log", agent="support-agent", limit=20)
         health = await c.call("get_system_health")
         c.require("data and signed log check out", health["ok"])
+        receipt = await c.call("get_receipt", seq=1)
+        from unwind.receipts import verify_receipt
+        c.require("receipt verifies offline", verify_receipt(receipt, expected_fingerprint=receipt["key_fingerprint"]))
+        scorecard = await c.call("run_red_team", n=1, seed=3)
+        c.require("red team scorecard preserves concurrent healthy writes", scorecard["ok"])
 
         for name, args in (("quarantine_agent", {"agent": "nobody"}), ("get_task", {"task_id": "nope"}),
                            ("simulate_attack", {"kind": "x"}), ("get_incident_report", {"incident_id": "INC-9999"})):

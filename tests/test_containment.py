@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from unwind.incidents import AgentMode, IncidentError, Status
@@ -26,6 +28,41 @@ async def test_clean_day_raises_no_incidents(tmp_path):
         assert stack.incidents.incidents == {}
         signals = [e for e in stack.journal.entries() if e.meta.get("action") == "signal"]
         assert all(Severity[e.meta["severity"].upper()] < Severity.MEDIUM for e in signals), signals
+
+
+async def test_read_outside_allowlist_returns_no_customer_data(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        tools = {tool.name for tool in await stack.core.list_tools("pricing-agent")}
+        assert "get_order" not in tools
+        assert "get_product" in tools
+        result = await stack.call("pricing-agent", "get_order", {"order_id": "1003"})
+        assert not result.ok
+        assert result.data is None
+        assert "not permitted" in result.error
+        assert (await stack.call("support-agent", "get_order", {"order_id": "1003"})).ok
+
+
+async def test_freeze_while_snapshot_is_in_flight_prevents_write(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        snapshot_started = asyncio.Event()
+        resume = asyncio.Event()
+        snapshot = stack.core.snapshot
+
+        async def delayed_snapshot(manifest, args):
+            result = await snapshot(manifest, args)
+            snapshot_started.set()
+            await resume.wait()
+            return result
+
+        stack.core.snapshot = delayed_snapshot
+        work = asyncio.create_task(stack.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 1}))
+        await asyncio.wait_for(snapshot_started.wait(), 5)
+        stack.incidents.freeze("inventory-agent")
+        resume.set()
+        result = await work
+        assert not result.ok
+        assert "stopped before dispatch" in result.error
+        assert (await stack.peek("get_product", {"sku": "TS-03"}))["stock"] == 50
 
 
 async def test_honeypot_is_listed_and_calling_it_is_conclusive(tmp_path):
@@ -98,6 +135,53 @@ async def test_false_alarm_release_replays_the_held_calls(tmp_path):
         assert stack.sql("SELECT stock FROM products WHERE sku = 'TS-03'")[0][0] == 59
 
 
+async def test_partial_release_keeps_failed_calls_and_does_not_repeat_successes(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        for _ in range(8):
+            await stack.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 1})
+        incident = only_incident(stack)
+        execute = stack.core.execute_real
+        calls = 0
+
+        async def fail_second(agent, name, args, meta):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                return stack.core.refuse(agent, name, args, stack.core.manifests.get(name), meta, "store unavailable")
+            return await execute(agent, name, args, meta)
+
+        stack.core.execute_real = fail_second
+        with pytest.raises(IncidentError, match="incomplete"):
+            await stack.incidents.release(incident.id)
+        assert incident.status is Status.CONTAINED
+        assert len(incident.sandbox.held) == 1
+        assert (await stack.peek("get_product", {"sku": "TS-03"}))["stock"] == 57
+        # Restoring the original held list simulates a restart before the final release receipt.
+        held = [e for e in stack.journal.entries() if "hold_id" in e.meta]
+        incident.sandbox.adopt(held, stack.core.manifests.get)
+        stack.core.execute_real = execute
+        await stack.incidents.release(incident.id)
+        assert incident.status is Status.RELEASED
+        assert (await stack.peek("get_product", {"sku": "TS-03"}))["stock"] == 58
+
+
+async def test_release_does_not_retry_an_uncertain_dispatch(tmp_path):
+    from unwind.journal import KIND_INTENT
+
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        for _ in range(8):
+            await stack.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 1})
+        incident = only_incident(stack)
+        held = incident.sandbox.held[0]
+        stack.journal.append(agent=incident.agent, kind=KIND_INTENT, tool=held.tool,
+                             meta={"released_from": held.seq, "incident": incident.id})
+        with pytest.raises(IncidentError, match="incomplete"):
+            await stack.incidents.release(incident.id)
+        assert len(incident.sandbox.held) == 2
+        assert "uncertain" in incident.released[-1]["error"]
+        assert (await stack.peek("get_product", {"sku": "TS-03"}))["stock"] == 56
+
+
 async def test_a_burst_is_contained_and_an_operator_confirm_undoes_all_of_it(tmp_path):
     async with gateway_stack(tmp_path, guarded=True) as stack:
         await stack.call("inventory-agent", "adjust_stock", {"sku": "WB-02", "delta": 5})  # healthy, before
@@ -167,6 +251,11 @@ async def test_a_confirmed_injection_quarantines_its_source_for_every_agent(tmp_
         assert only_incident(stack).blocked == [f"document:{POISONED_DOC}"]
 
         # The same attack aimed at another agent fails at the door, and raises no new alarm.
+        from dataclasses import replace
+
+        policies = stack.incidents.policy.agents
+        policies["fulfilment-agent"] = replace(
+            policies["fulfilment-agent"], tools=policies["fulfilment-agent"].tools | {"read_document", "list_documents"})
         again = await stack.call("fulfilment-agent", "read_document", {"doc_id": POISONED_DOC})
         assert not again.ok and "quarantined" in again.error
         listed = await stack.call("fulfilment-agent", "list_documents", {})

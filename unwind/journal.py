@@ -185,6 +185,16 @@ class Journal:
     def head(self) -> tuple[int, str]:
         return self._head
 
+    def receipt(self, seq: int) -> dict[str, Any]:
+        with self._lock:
+            entries = self.entries(since_seq=seq)
+            if not entries or entries[0].seq != seq:
+                raise ValueError(f"journal entry {seq} does not exist")
+            head_seq, head_hash = self.head()
+            return {"entry": entries[0].to_dict(), "proof": [e.to_dict() for e in entries[1:]],
+                    "head_seq": head_seq, "head_hash": head_hash,
+                    "public_key": self._signer.public_pem().decode(), "key_fingerprint": key_fingerprint(self.public_key)}
+
     def append(
         self,
         *,

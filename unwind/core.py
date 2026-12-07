@@ -31,6 +31,7 @@ from unwind.sandbox import EmulationError, emulate
 from unwind.upstream import ToolResult, Upstream
 
 log = logging.getLogger(__name__)
+GATEWAY_ONLY_TOOLS = frozenset({"restore_product", "table_fingerprints", "table_fingerprint"})
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,10 @@ class Guard(Protocol):
     """Detection and containment, plugged in by the server (see incidents.IncidentManager)."""
 
     def extra_tools(self, agent: str) -> list[types.Tool]: ...
+
+    def permitted_tools(self, agent: str) -> frozenset[str] | None: ...
+
+    def active(self, agent: str) -> bool: ...
 
     async def before_call(
         self, agent: str, name: str, args: dict[str, Any], m: ToolManifest, meta: dict[str, Any]
@@ -110,8 +115,11 @@ class GatewayCore:
         if self.pins is not None:
             tools = self.pins.check(tools)  # agents only ever see the pinned definitions
         if self.guard is not None:
+            permitted = self.guard.permitted_tools(agent)
+            if permitted is not None:
+                tools = [tool for tool in tools if tool.name in permitted]
             tools = [*tools, *self.guard.extra_tools(agent)]  # honeypots: visible, never needed
-        return tools
+        return [tool for tool in tools if agent == GATEWAY_AGENT or tool.name not in GATEWAY_ONLY_TOOLS]
 
     async def call_tool(
         self, agent: str, name: str, args: dict[str, Any], *, kind: str = KIND_TOOL_CALL, meta: dict[str, Any] | None = None
@@ -119,6 +127,8 @@ class GatewayCore:
         """An agent's call. Goes through the guard (detection, containment) unless it is the gateway's own."""
         meta = dict(meta or {})
         manifest = self.manifests.get(name)
+        if agent != GATEWAY_AGENT and name in GATEWAY_ONLY_TOOLS:
+            return self.refuse(agent, name, args, manifest, meta, "tool is reserved for gateway recovery", kind=kind)
         guarded = self.guard is not None and agent != GATEWAY_AGENT and kind == KIND_TOOL_CALL
         held = self.pins.blocked(name) if self.pins is not None and agent != GATEWAY_AGENT else None
         if held:
@@ -214,6 +224,12 @@ class GatewayCore:
         self, agent: str, m: ToolManifest, name: str, args: dict[str, Any], resource: str | None,
         kind: str, meta: dict[str, Any],
     ) -> CallOutcome:
+        def stopped() -> bool:
+            return (self.guard is not None and agent != GATEWAY_AGENT and kind == KIND_TOOL_CALL
+                    and "released_from" not in meta and not self.guard.active(agent))
+
+        if stopped():
+            return self.refuse(agent, name, args, m, meta, "agent was stopped before dispatch", kind=kind)
         if m.effect is Effect.READ:
             quarantined = self.blocked_read(name, resource)
             if quarantined is not None:
@@ -247,7 +263,7 @@ class GatewayCore:
             return CallOutcome(result, entry)
 
         before: dict[str, Any] | None = None
-        if m.effect is Effect.WRITE:
+        if m.effect is Effect.WRITE or m.snapshot is not None:
             snap = await self.snapshot(m, args)
             if snap.ok and resource and self.observer is not None and await self.observer.observe(
                 resource, snap.record, detected_by=f"write by {agent}", lock_held=True
@@ -257,6 +273,8 @@ class GatewayCore:
                 return self.refuse(agent, name, args, m, meta, f"could not record the before-state ({snap.error})", kind=kind)
             before = snap.record
 
+        if stopped():  # a snapshot or integrity repair may have yielded while the agent was stopped
+            return self.refuse(agent, name, args, m, meta, "agent was stopped before dispatch", kind=kind)
         intent = self.journal.append(
             agent=agent, kind=KIND_INTENT, tool=name, effect=m.effect, resource=resource, args=args, before=before, meta=meta,
         )
@@ -313,7 +331,7 @@ class GatewayCore:
 
     async def _after_image(self, m: ToolManifest, args: dict[str, Any]) -> SnapshotResult | None:
         # Snapshot even after an error: a call can fail half-way and still change the record.
-        return await self.snapshot(m, args) if m.effect is Effect.WRITE else None
+        return await self.snapshot(m, args) if m.snapshot is not None else None
 
     def _finish_change(
         self, agent: str, m: ToolManifest, name: str, args: dict[str, Any], resource: str | None, kind: str,
@@ -365,11 +383,11 @@ class GatewayCore:
                 continue
             m = self.manifests.get(e.tool)
             if e.kind == KIND_INTENT:
-                if e.seq not in finished and e.resource and m.effect is Effect.WRITE:
+                if e.seq not in finished and e.resource and (m.effect is Effect.WRITE or m.snapshot is not None):
                     self.known_stale.add(e.resource)  # we stopped mid-call: take what we find
                 elif e.seq not in finished and m.creates:
                     self.unfinished.append(e)
-            elif e.resource and e.effect == Effect.WRITE and "changed" in e.meta:
+            elif e.resource and (e.effect == Effect.WRITE or m.snapshot is not None) and "changed" in e.meta:
                 if e.meta.get("after_snapshot_error"):
                     self.known_stale.add(e.resource)
                 else:

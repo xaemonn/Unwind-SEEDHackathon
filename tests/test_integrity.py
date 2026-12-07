@@ -30,6 +30,75 @@ async def test_scan_finds_a_tampered_price_and_puts_it_back(tmp_path):
         assert incident.signals[0].evidence["before"]["price_paise"] == 79900
 
 
+async def test_deleted_product_is_restored_and_recovery_tool_is_gateway_only(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        original = await stack.peek("get_product", {"sku": "WB-02"})
+        stack.sql("DELETE FROM products WHERE sku = 'WB-02'")
+        await stack.watcher.scan_once()
+        await stack.incidents.idle()
+        assert await stack.peek("get_product", {"sku": "WB-02"}) == original
+        assert (await stack.engine.consistency()).ok
+        assert out_of_band_incidents(stack)[0].status is Status.RECOVERED
+        result = await stack.call("pricing-agent", "restore_product", {"record": original})
+        assert not result.ok and "reserved" in result.error
+
+
+async def test_untracked_table_edits_are_reported_even_without_row_count_change(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        stack.sql("UPDATE customers SET name = 'tampered' WHERE customer_id = 'C1'")
+        await stack.watcher.scan_once()
+        await stack.incidents.idle()
+        [incident] = out_of_band_incidents(stack)
+        assert incident.status is Status.NEEDS_ATTENTION
+        assert incident.signals[0].evidence["resource"] == "table:customers"
+        assert await stack.watcher.scan_once() == []
+
+
+async def test_authorised_email_updates_fingerprint_without_false_alarm(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        result = await stack.core.execute_real("support-agent", "send_email",
+                                               {"to": "riya@example.com", "subject": "Update", "body": "Ready"})
+        assert not result.result.is_error
+        assert await stack.watcher.scan_once() == []
+        from unwind.core import GatewayCore
+        restored = GatewayCore(stack.journal, stack.core.manifests, stack.upstream)
+        restored.restore_known()
+        assert restored.known["table:outbox"] == stack.core.known["table:outbox"]
+        stack.sql("UPDATE outbox SET body = 'changed outside gateway'")
+        await stack.watcher.scan_once()
+        await stack.incidents.idle()
+        assert out_of_band_incidents(stack)[0].status is Status.NEEDS_ATTENTION
+
+
+async def test_restart_repairs_offline_changes_and_restores_incident_times(tmp_path):
+    from unwind.core import GatewayCore
+    from unwind.integrity import IntegrityWatcher
+    from unwind.incidents import IncidentManager
+    from unwind.monitor import Monitor
+    from unwind.rollback import RollbackEngine
+
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        stack.sql("DELETE FROM products WHERE sku = 'WB-02'")
+        core = GatewayCore(stack.journal, stack.core.manifests, stack.upstream)
+        engine = RollbackEngine(core)
+        policy = stack.incidents.policy
+        manager = IncidentManager(core, engine, Monitor(policy, stack.upstream), policy)
+        manager.restore()
+        watcher = IntegrityWatcher(core, engine, on_detect=manager.record_out_of_band)
+        core.observer = watcher
+        await watcher.baseline()
+        await manager.idle()
+        [incident] = manager.incidents.values()
+        assert incident.status is Status.RECOVERED
+        assert incident.signals[0].detector == "offline-tamper"
+        assert await stack.peek("get_product", {"sku": "WB-02"})
+        restored = IncidentManager(core, engine, Monitor(policy, stack.upstream), policy)
+        restored.restore()
+        copy = restored.get(incident.id)
+        assert copy.status == incident.status
+        assert copy.timings() == incident.timings()
+
+
 async def test_tampered_counter_is_fixed_before_an_honest_write_builds_on_it(tmp_path):
     async with gateway_stack(tmp_path, guarded=True) as stack:
         stack.sql("UPDATE products SET stock = 0 WHERE sku = 'WJ-01'")  # 20 jackets "vanish"

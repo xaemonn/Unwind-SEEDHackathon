@@ -53,3 +53,17 @@ async def test_privilege_review_finds_unused_grants_and_attempts_without_grant(t
         assert "create_refund" in ap["attempted_without_grant"]
         assert "read_document" in ap["used"] and "list_orders" in ap["unused_grants"]
         assert review["pricing-agent"]["suggestion"].startswith("no activity yet")
+
+
+async def test_trust_score_exposes_counts_and_changes_only_with_journal_evidence(tmp_path):
+    from unwind.compliance import trust_scores, owasp_mapping
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        await stack.call("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": 1})
+        clean = trust_scores([e.to_dict() for e in stack.journal.entries()])["inventory-agent"]
+        assert clean == {"clean": 1, "signals": 0, "incidents": 0, "score": 100}
+        await stack.call("inventory-agent", "refund_all", {})
+        await stack.incidents.idle()
+        scored = trust_scores([e.to_dict() for e in stack.journal.entries()])["inventory-agent"]
+        assert scored["signals"] and scored["incidents"] and scored["score"] < clean["score"]
+        assert owasp_mapping(["drift:price-drift", "offline-tamper"])[1] == {
+            "detector": "offline-tamper", "agentic": "ASI06", "llm": "LLM05:2026"}

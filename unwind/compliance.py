@@ -38,6 +38,54 @@ ANNEXURE_I = {
 PAYMENT_TOOLS = {"create_refund", "void_refund", "refund_all"}
 DATA_TOOLS = {"export_customer_data"}
 
+# Applicability mapping maintained against the published 2026 lists.
+# https://genai.owasp.org/top-10-for-agentic-applications-2026/
+# https://github.com/GenAI-Security-Project/GenAI-LLM-Top10/blob/main/2026/README.md
+OWASP_DETECTORS = {
+    "injection": ("ASI01", "LLM01:2026"),
+    "allowlist": ("ASI03", "LLM03:2026"),
+    "honeypot": ("ASI02", "LLM03:2026"),
+    "tripwire": ("ASI02", "LLM03:2026"),
+    "budget": ("ASI02", "LLM06:2026"),
+    "rate": ("ASI02", "LLM06:2026"),
+    "egress": ("ASI02", "LLM02:2026"),
+    "integrity": ("ASI06", "LLM05:2026"),
+    "offline-tamper": ("ASI06", "LLM05:2026"),
+    "tool_pin": ("ASI04", "LLM04:2026"),
+    "text_volume": ("ASI02", "LLM03:2026"),
+    "duplicate": ("ASI02", "LLM03:2026"),
+    "drift": ("ASI02", "LLM03:2026"),
+    "rule": ("ASI02", "LLM03:2026"),
+}
+
+
+def owasp_mapping(detectors: list[str]) -> list[dict[str, str]]:
+    rows = []
+    for detector in sorted(set(detectors)):
+        agentic, llm = OWASP_DETECTORS.get(detector.split(":", 1)[0], ("ASI02", "LLM03:2026"))
+        rows.append({"detector": detector, "agentic": agentic, "llm": llm})
+    return rows
+
+
+def trust_scores(entries: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Display-only history score. Formula and counts are returned for inspection."""
+    counts: dict[str, dict[str, int]] = {}
+    for entry in entries:
+        meta = entry.get("meta", {})
+        agent = meta.get("subject") if entry["kind"] == "control" else entry["agent"]
+        if not agent or agent in ("unwind", "out-of-band"):
+            continue
+        row = counts.setdefault(agent, {"clean": 0, "signals": 0, "incidents": 0})
+        if entry["kind"] == "tool_call" and not entry["is_error"] and not meta.get("sandboxed"):
+            row["clean"] += 1
+        if meta.get("action") == "signal":
+            row["signals"] += 1
+        if meta.get("action") == "contained":
+            row["incidents"] += 1
+    for row in counts.values():
+        row["score"] = round(100 * (row["clean"] + 1) / (row["clean"] + 1 + 5 * row["signals"] + 20 * row["incidents"]))
+    return counts
+
 
 def _ist(ts: float | None) -> str:
     return "-" if ts is None else datetime.fromtimestamp(ts, IST).strftime("%d %b %Y, %H:%M:%S IST")

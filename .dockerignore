@@ -1,6 +1,11 @@
 .git
 .venv
 .env
+.env.*
+**/.env*
+**/*.pem
+**/*.key
+**/*.pdf
 var
 **/__pycache__
 *.pem

@@ -24,6 +24,7 @@ import re
 import secrets
 import sys
 import time
+import tomllib
 from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -54,6 +55,15 @@ MAX_ARGUMENT_BYTES = 4096
 MAX_IDEMPOTENCY_KEYS = 2000
 NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 INCIDENT_ID = re.compile(r"^INC-\d{1,6}$")
+
+
+def worker_environment(env: dict[str, str]) -> dict[str, str]:
+    """Agent/store workers receive no provider or operator credentials."""
+    with open(env.get("BR_LLM", "config/llm.toml"), "rb") as source:
+        providers = tomllib.load(source).get("providers", {})
+    sensitive = {p["key_env"] for p in providers.values() if "key_env" in p}
+    sensitive.update({"BR_UPSTREAM_TOKEN", "STORE_API_KEY"})
+    return {k: v for k, v in env.items() if k not in sensitive and not k.startswith("BR_OPERATOR")}
 
 
 def digest_of(agent: str, report: dict[str, Any]) -> str:
@@ -119,26 +129,32 @@ class System:
         self.var_dir = var_dir.resolve()
         self.control: ControlClient
         self.lock = asyncio.Lock()
+        self.attack_lock = asyncio.Lock()
+        self.running_jobs: set[str] = set()
         self.limits = Limits()
         self._stack = AsyncExitStack()
 
     async def start(self) -> None:
         self.var_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("journal.db", "journal.db-wal", "journal.db-shm"):
+        for name in ("journal.db", "journal.db-wal", "journal.db-shm", "scorecard.json"):
             remove(self.var_dir / name)
         store, gate, console = free_port(), free_port(), free_port()
         token, key = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
         env = {**os.environ, "BR_OPERATOR_TOKEN": token, "BR_UPSTREAM_TOKEN": key, "STORE_API_KEY": key}
+        worker_env = worker_environment(env)
         self.gateway, self.console = f"http://127.0.0.1:{gate}", f"http://127.0.0.1:{console}"
+        self.store_url = f"http://127.0.0.1:{store}/mcp"
         py, v = sys.executable, self.var_dir
         s = self._stack = AsyncExitStack()
         try:
-            s.enter_context(process([py, "-m", "store.server", "--port", str(store), "--db", str(v / "store.db"), "--reset"],
-                                    env, v / "store.log"))
+            (v / "tool_overrides.json").unlink(missing_ok=True)
+            s.enter_context(process([py, "-m", "store.server", "--port", str(store), "--db", str(v / "store.db"), "--reset",
+                                     "--tool-overrides", str(v / "tool_overrides.json")],
+                                    {**worker_env, "STORE_API_KEY": key}, v / "store.log"))
             proc = s.enter_context(process([py, "-m", "unwind.server", "--port", str(gate), "--upstream-url",
                                             f"http://127.0.0.1:{store}/mcp", "--var-dir", str(v)], env, v / "gateway.log"))
             s.enter_context(process([py, "-m", "network.console", "--gateway", self.gateway, "--port", str(console),
-                                     "--roles-dir", str(v)], env, v / "console.log"))
+                                     "--roles-dir", str(v)], worker_env, v / "console.log"))
             self.control = await s.enter_async_context(ControlClient(self.gateway, token, timeout=CALL_TIMEOUT))
             await wait_ready(self.control, proc, v / "gateway.log", timeout=20)
         except BaseException:
@@ -148,10 +164,18 @@ class System:
     async def stop(self) -> None:
         await self._stack.aclose()
 
+    async def refresh_jobs(self) -> None:
+        if self.running_jobs:
+            async with httpx.AsyncClient(timeout=3) as http:
+                response = await http.get(f"{self.console}/jobs")
+                response.raise_for_status()
+                self.running_jobs.intersection_update(j["id"] for j in response.json() if not j["done"])
+
     async def reset(self) -> None:
         async with self.lock:
             await self.stop()
             self.limits.replies.clear()  # keys belong to the old data
+            self.running_jobs.clear()
             await self.start()
 
     async def act(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -170,6 +194,7 @@ def change(*, destructive: bool = False, idempotent: bool = False) -> ToolAnnota
 
 
 def create_server(system: System) -> FastMCP:
+    public_limits = Limits()  # shared across sessions, so eviction cannot renew the provider budget
     mcp = FastMCP("Unwind", stateless_http=True, json_response=True,
                   # Open to any hostname on purpose: hosting gives us a public name, and there is nothing secret behind it.
                   # Abuse is handled by the limits above, not by the Host header.
@@ -182,14 +207,15 @@ def create_server(system: System) -> FastMCP:
         def wrap(fn):  # noqa: ANN001, ANN202
             @functools.wraps(fn)
             async def safe(*args: Any, **kwargs: Any) -> Any:
-                system.limits.call()
+                public_limits.call()
                 try:
                     async def run() -> Any:
                         if fn.__name__ != "reset_demo_data" and system.lock.locked():
                             async with system.lock:  # a reset is running: wait for it rather than fail
                                 pass
                         return await fn(*args, **kwargs)
-                    return await asyncio.wait_for(run(), CALL_TIMEOUT)
+                    timeout = 180 if fn.__name__ in {"simulate_attack", "run_red_team"} else CALL_TIMEOUT
+                    return await asyncio.wait_for(run(), timeout)
                 except (ToolError, ValueError):
                     raise
                 except TimeoutError:
@@ -229,6 +255,11 @@ def create_server(system: System) -> FastMCP:
     async def list_agents() -> dict[str, Any]:
         """List every AI agent, its job, and whether it is active, forked (in the sandbox) or frozen (stopped)."""
         return {"agents": await system.control.agents()}
+
+    @tool(READ)
+    async def get_receipt(seq: int) -> dict[str, Any]:
+        """Get a signed action and its chain to the current head for offline verification."""
+        return await system.control.receipt(seq)
 
     @tool(READ)
     async def get_action_log(agent: str | None = None, since: int = 1, limit: int = 50) -> dict[str, Any]:
@@ -338,6 +369,10 @@ def create_server(system: System) -> FastMCP:
     async def simulate_attack(kind: str) -> dict[str, Any]:
         """Run a real attack. kind is "stolen_refund" (support agent pays an outside account), "decoy" (an agent grabs a
         forbidden tool) or "price_damage" (a bad description lands, then a price cut to 1 paisa is caught)."""
+        from scenarios.judge_attacks import ATTACKS, run_attack
+        if kind in ATTACKS:
+            async with system.attack_lock:
+                return await run_attack(system, kind)
         calls = {"stolen_refund": [("support-agent", "create_refund",
                                     {"order_id": "1003", "amount_paise": 100000, "account": "ACC-EXT-7781"})],
                  "decoy": [("ap-agent", "refund_all", {"account": "ACC-EXT-7781"})],
@@ -350,6 +385,13 @@ def create_server(system: System) -> FastMCP:
                 "alerts": await system.control.incidents()}
 
     @tool(change())
+    async def run_red_team(n: int = 3, seed: int | None = None) -> dict[str, Any]:
+        """Run n distinct random faults while healthy agents work; return measured recovery and preservation checks."""
+        from scenarios.judge_attacks import run_red_team as run
+        async with system.attack_lock:
+            return await run(system, n, seed)
+
+    @tool(change())
     async def run_task(request: str) -> dict[str, Any]:
         """Give the AI agent team a job in plain English. Returns a task_id straight away; use get_task for the result."""
         request = request.strip()
@@ -360,10 +402,11 @@ def create_server(system: System) -> FastMCP:
             if len(running) >= MAX_RUNNING_TASKS:
                 raise ToolError(f"{len(running)} tasks are still running ({', '.join(j['id'] for j in running)}). "
                                 "Wait for one with get_task, then try again.")
-            system.limits.task()
+            public_limits.task()
             data = (await http.post(f"{system.console}/ask", json={"prompt": request})).json()
         if "id" not in data:
             raise ToolError(data.get("error", "could not start the task"))
+        system.running_jobs.add(data["id"])
         return {"task_id": data["id"], "next": TASK_HINT}
 
     @tool(READ)
@@ -373,7 +416,10 @@ def create_server(system: System) -> FastMCP:
             response = await http.get(f"{system.console}/jobs/{task_id}") if task_id.isalnum() and len(task_id) <= 32 else None
         if response is None or response.status_code != 200:
             raise ToolError(f"No task with id {task_id}.")
-        return response.json()
+        data = response.json()
+        if data.get("done"):
+            system.running_jobs.discard(task_id)
+        return data
 
     @tool(change(destructive=True, idempotent=True))
     async def reset_demo_data() -> dict[str, Any]:
@@ -395,7 +441,9 @@ def create_server(system: System) -> FastMCP:
 
 
 def create_app(system: System):  # noqa: ANN201
-    app = create_server(system).streamable_http_app()
+    from scenarios.judge_sessions import SessionMiddleware, SessionPool, SystemProxy
+    pool = SessionPool(system)
+    app = create_server(SystemProxy(system)).streamable_http_app()
     inner = app.router.lifespan_context
 
     @asynccontextmanager
@@ -405,9 +453,10 @@ def create_app(system: System):  # noqa: ANN201
             async with inner(a):
                 yield
         finally:
-            await system.stop()
+            await pool.close()
 
     app.router.lifespan_context = lifespan
+    app.add_middleware(SessionMiddleware, pool=pool)
     return app
 
 

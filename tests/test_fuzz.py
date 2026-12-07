@@ -116,6 +116,56 @@ async def test_random_days(tmp_path, seed, during):
     assert not silent
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("seed", range(5))
+async def test_concurrent_faults_preserve_counterfactual_store(tmp_path, seed):
+    async with gateway_stack(tmp_path) as s:
+        start = (await actual(s))["products"]
+        ops = [("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": f"bad-{seed}"}}),
+               ("ap-agent", "update_product", {"sku": "WB-02", "changes": {"price_paise": 1}}),
+               ("inventory-agent", "adjust_stock", {"sku": "TS-03", "delta": seed + 1}),
+               ("inventory-agent", "adjust_stock", {"sku": "WB-02", "delta": seed + 2})]
+        async with anyio.create_task_group() as group:
+            for agent, tool, args in ops:
+                group.start_soon(s.call, agent, tool, args)
+        async with anyio.create_task_group() as group:
+            group.start_soon(s.engine.rollback, "pricing-agent", 1)
+            group.start_soon(s.engine.rollback, "ap-agent", 1)
+        assert not differences(answer_key(start, ops, {"pricing-agent", "ap-agent"}), await actual(s))
+        assert (await s.engine.consistency()).ok
+
+
+@pytest.mark.anyio
+async def test_new_fault_while_another_rollback_is_in_flight(tmp_path):
+    async with gateway_stack(tmp_path) as s:
+        start = (await actual(s))["products"]
+        first = ("pricing-agent", "update_product", {"sku": "TS-03", "changes": {"description": "bad"}})
+        later = [("ap-agent", "update_product", {"sku": "WB-02", "changes": {"description": "second fault"}}),
+                 ("inventory-agent", "adjust_stock", {"sku": "WB-02", "delta": 4})]
+        await s.call(*first)
+        entered, resume = anyio.Event(), anyio.Event()
+        real = s.upstream.call_tool
+
+        async def paused(tool, args):
+            if tool == "update_product" and args.get("sku") == "TS-03":
+                entered.set()
+                await resume.wait()
+            return await real(tool, args)
+
+        s.upstream.call_tool = paused
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as group:
+                group.start_soon(s.engine.rollback, "pricing-agent", 1)
+                await entered.wait()
+                for op in later:
+                    await s.call(*op)
+                resume.set()
+        s.upstream.call_tool = real
+        await s.engine.rollback("ap-agent", 1)
+        assert not differences(answer_key(start, [first, *later], {"pricing-agent", "ap-agent"}), await actual(s))
+        assert (await s.engine.consistency()).ok
+
+
 async def many(first: int, seeds: int) -> bool:
     clean = reported = 0
     failed: list[tuple[int, bool, list[str]]] = []

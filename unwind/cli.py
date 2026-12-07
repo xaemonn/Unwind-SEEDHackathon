@@ -36,12 +36,20 @@ from unwind import report
 from unwind.control_client import ControlClient, ControlError
 from unwind.identity import hash_key, new_key
 from unwind.journal import load_public_key, verify_journal
+from unwind.receipts import verify_receipt
 
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="unwind.cli", description="Unwind operator CLI")
     p.add_argument("--json", action="store_true", help="print raw JSON")
     sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("receipt", help="export a signed action receipt as JSON")
+    s.add_argument("seq", type=int)
+    s.add_argument("--out", type=Path, help="save UTF-8 JSON for offline verification")
+    s = sub.add_parser("verify-receipt", help="verify an exported receipt offline against a trusted key fingerprint")
+    s.add_argument("file", type=Path)
+    s.add_argument("--fingerprint", required=True)
+    s.add_argument("--head", help="expected checkpoint hash obtained independently")
 
     s = sub.add_parser("issue-key", help="generate a key for an agent")
     s.add_argument("agent")
@@ -98,6 +106,12 @@ async def _online(args: argparse.Namespace) -> Any:
     if not token:
         raise SystemExit("set BR_OPERATOR_TOKEN to use the control API")
     async with ControlClient(os.environ.get("BR_GATEWAY", "http://127.0.0.1:8700"), token) as client:
+        if args.command == "receipt":
+            data = await client.receipt(args.seq)
+            if args.out:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            return data, json.dumps(data, indent=2)
         if args.command == "journal":
             data = await client.journal(agent=args.agent, since=args.since, limit=args.limit)
             return data, report.journal(data)
@@ -176,6 +190,11 @@ async def _online(args: argparse.Namespace) -> Any:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "verify-receipt":
+        ok = verify_receipt(json.loads(args.file.read_text(encoding="utf-8")),
+                            expected_fingerprint=args.fingerprint, expected_head=args.head)
+        print("Receipt PASS" if ok else "Receipt FAIL")
+        return 0 if ok else 1
     if args.command == "issue-key":
         key = new_key()
         print(f"key for {args.agent} (give this to the agent, store nowhere else):\n  {key}")

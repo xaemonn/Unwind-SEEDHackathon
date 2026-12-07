@@ -120,7 +120,8 @@ def incident(i: dict[str, Any]) -> str:
 
 def agents(items: list[dict[str, Any]]) -> str:
     return "\n".join(f"  {a['agent']:<16} {a['role']:<18} {a['mode'].upper():<8} "
-                     f"{'incident ' + a['incident'] if a['incident'] else ''}{'  EXPOSED' if a['exposed'] else ''}"
+                       f"{'incident ' + a['incident'] if a['incident'] else ''}{'  EXPOSED' if a['exposed'] else ''} "
+                       f"trust {a.get('trust', {}).get('score', 100)}/100"
                      for a in items)
 
 

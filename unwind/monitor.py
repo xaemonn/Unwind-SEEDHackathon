@@ -58,6 +58,7 @@ class Monitor:
         self._done: dict[tuple[str, ...], float] = {}  # (agent, tool, arguments) -> when
         self._secrets: dict[str, str] = {}   # normalised private value -> its owner
         self._owners: set[str] = set()
+        self._text_edits: dict[str, deque[tuple[float, int, int]]] = defaultdict(deque)
         self._drift: dict[tuple[str, str, str], deque[tuple[float, float, int, float]]] = defaultdict(deque)  # (ts, before, seq, after)
 
     def forgive(self, agent: str) -> None:
@@ -65,6 +66,7 @@ class Monitor:
         Spend budgets are not reset: money already spent still counts."""
         self._attempts.pop(agent, None)
         self._real_writes.pop(agent, None)
+        self._text_edits.pop(agent, None)
         for store in (self._drift, self._done):
             for key in [k for k in store if k[0] == agent]:
                 del store[key]
@@ -113,6 +115,16 @@ class Monitor:
             signals.extend(self._egress(name, args, signal))
             signals.extend(self._duplicate(agent, name, args, now, signal))
             signals.extend(self._drifting(agent, name, args, resource, now, signal))
+            volume = self.policy.text_volume
+            if volume is not None and name in volume.tools:
+                edits = self._text_edits[agent]
+                while edits and edits[0][0] < now - 3600:
+                    edits.popleft()
+                total = sum(count for _, count, _ in edits) + self._text_size(name, args)
+                if total > volume.characters_per_hour:
+                    signals.append(signal("text_volume", Severity.MEDIUM, "free-text edits exceed the hourly volume limit",
+                                          {"characters": total, "limit": volume.characters_per_hour,
+                                           "since_seq": edits[0][2] if edits else None}))
         for rule in self.policy.rules_for(name):
             found = await self._rule(rule, agent, args, signal)
             if found:
@@ -269,7 +281,22 @@ class Monitor:
             return self._scan(agent, m, entry, result, now)
         return []
 
+    def _text_size(self, tool: str, args: dict[str, Any]) -> int:
+        volume = self.policy.text_volume
+        total = 0
+        for path in volume.tools.get(tool, ()) if volume else ():
+            try:
+                value = resolve_path(args, path)
+            except TemplateError:
+                continue
+            if isinstance(value, str):
+                total += len(value)
+        return total
+
     def _note_change(self, agent: str, m: ToolManifest, entry: Entry, ts: float) -> None:
+        size = self._text_size(m.name, entry.args)
+        if size:
+            self._text_edits[agent].append((ts, size, entry.seq))
         for d in (d for d in self.policy.drift if d.tool == m.name):
             old, new = (entry.before or {}).get(d.field), (entry.after or {}).get(d.field)
             if entry.resource and is_number(old) and is_number(new) and old != new:

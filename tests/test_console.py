@@ -2,9 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 from starlette.testclient import TestClient
 
 from network.console import create_app
+
+
+def test_stalled_provider_task_finishes_with_clear_error(tmp_path, monkeypatch):
+    async def stalled(self, prompt):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("network.console.Lead.handle", stalled)
+    monkeypatch.setattr("network.console.JOB_TIMEOUT_SECONDS", 0.01)
+    with TestClient(create_app("http://127.0.0.1:1", tmp_path)) as client:
+        job = client.post("/ask", json={"prompt": "Show stock"}).json()["id"]
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            result = client.get(f"/jobs/{job}").json()
+            if result["done"]:
+                break
+            time.sleep(0.01)
+        assert result["done"]
+        assert "exceeded" in result["error"]
 
 
 def test_console_serves_its_page_lists_roles_and_validates_requests(tmp_path):

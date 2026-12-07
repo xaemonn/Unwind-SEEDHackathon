@@ -28,6 +28,13 @@ effect = "read"
 resource = "product:*"
 items = { path = "products", resource = "product:{item.sku}" }
 
+[tools.restore_product]
+effect = "write"
+resource = "product:{args.record.sku}"
+returns = "record"
+snapshot = { tool = "get_product", args = { sku = "{args.record.sku}" }, absent_on_error = true }
+undo = { kind = "none", reason = "Gateway recovery operation" }
+
 [tools.get_product]
 effect = "read"
 resource = "product:{args.sku}"
@@ -93,8 +100,25 @@ sandbox = { kind = "fake", result = { refund_id = "{args.refund_id}", status = "
 # ---------------------------------------------------------------- email
 [tools.send_email]
 effect = "external"
+resource = "table:outbox"
+snapshot = { tool = "table_fingerprint", args = { table = "outbox" } }
 undo = { kind = "none", reason = "An email that has been sent cannot be recalled." }
 sandbox = { kind = "fake", result = { email_id = "SBX-{hold_id}", status = "sent", to = "{args.to}" } }
+
+[tools.table_fingerprints]
+effect = "read"
+resource = "table:*"
+items = { path = "tables", resource = "table:{item.table}" }
+
+[tools.table_fingerprint]
+effect = "read"
+resource = "table:{args.table}"
+returns = "record"
+
+[resources.table]
+key = "table:{table}"
+scan = "table_fingerprints"
+snapshot = { tool = "table_fingerprint", args = { table = "{key.table}" }, absent_on_error = true }
 
 # ---------------------------------------------------------------- documents (untrusted input)
 [tools.list_documents]
@@ -153,8 +177,9 @@ sandbox = { kind = "delete", result = { key = "{args.key}", deleted = true } }
 
 [resources.product]
 key = "product:{sku}"
-snapshot = { tool = "get_product", args = { sku = "{key.sku}" } }
+snapshot = { tool = "get_product", args = { sku = "{key.sku}" }, absent_on_error = true }
 scan = "list_products"
+on_deleted = { tool = "restore_product", args = { record = "{before}" } }
 restore = [
   { fields = ["name", "category", "price_paise", "description"], tool = "update_product", args = { sku = "{key.sku}", changes = "{revert}" } },
   { fields = ["stock"], kind = "inverse", tool = "adjust_stock", args = { sku = "{key.sku}", delta = "{delta.stock}" } },
