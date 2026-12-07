@@ -156,7 +156,7 @@ def main() -> None:
     except Exception as exc:  # report, don't traceback: this runs in front of people
         while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
             exc = exc.exceptions[0]
-        print(f"\nFAILED: {exc}")
+        print(f"\nFAILED: {type(exc).__name__}: {exc}")
         sys.exit(1)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

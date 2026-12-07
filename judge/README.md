@@ -8,15 +8,15 @@ Once the hosted endpoint passes the external check, copy this block into the for
 
 ```text
 Name: Unwind
-MCP URL: https://YOUR-RAILWAY-DOMAIN/mcp
+MCP URL: https://seed-production-75a76f39.up.railway.app/mcp
 Transport: Streamable HTTP
 Authentication: None
 First prompt: Use Unwind to list the agents and check system health.
 ```
 
-- **Claude Code:** Save [the template](claude.mcp.example.json) as `.mcp.json` at the project root, or run `claude mcp add --transport http unwind https://YOUR-RAILWAY-DOMAIN/mcp --header "X-Session: judge-01"`. [Claude Code MCP docs](https://code.claude.com/docs/en/mcp)
+- **Claude Code:** Save [the template](claude.mcp.json) as `.mcp.json` at the project root, or run `claude mcp add --transport http unwind https://seed-production-75a76f39.up.railway.app/mcp --header "X-Session: judge-01"`. [Claude Code MCP docs](https://code.claude.com/docs/en/mcp)
 - **Claude web or Desktop:** Add a custom connector with the exact `/mcp` URL and select **No sign-in**. A URL-only connection uses the server’s `default` session. [Claude connector docs](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-- **VS Code:** Save [the VS Code template](vscode.mcp.example.json) as `.vscode/mcp.json`. [VS Code MCP docs](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
+- **VS Code:** Save [the VS Code template](vscode.mcp.json) as `.vscode/mcp.json`. [VS Code MCP docs](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 
 For concurrent judges whose clients support custom headers, assign different `X-Session` values. The demo keeps four instances total, including the default while it is resident. Give the team’s rehearsal and the judges separate session names. The public demo uses sample store data and a shared model budget. Keep all provider and operator credentials in team-controlled settings.
 
@@ -35,7 +35,7 @@ The demo seeds fresh data after a process restart. Export evidence before restar
 With the final URL, run this from an independent network in a fresh test session. The check writes and resets sample data in that session and uses model quota with `--task`.
 
 ```powershell
-.\.venv\Scripts\python -m scenarios.judge_check https://YOUR-RAILWAY-DOMAIN/mcp --session finals-smoke --task --output var/finals-public-evidence.json
+.\.venv\Scripts\python -m scenarios.judge_check https://seed-production-75a76f39.up.railway.app/mcp --session finals-smoke --task --output var/finals-public-evidence.json
 ```
 
 Then connect using the judges’ actual MCP client and confirm that it lists the tools and completes a request. Send the URL and the matching config only after these checks. For a same-machine rehearsal, substitute `http://127.0.0.1:8850/mcp` while the local judge container is running.

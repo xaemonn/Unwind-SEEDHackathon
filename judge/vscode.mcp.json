@@ -2,7 +2,7 @@
   "servers": {
     "unwind": {
       "type": "http",
-      "url": "https://YOUR-RAILWAY-DOMAIN/mcp",
+      "url": "https://seed-production-75a76f39.up.railway.app/mcp",
       "headers": {
         "X-Session": "judge-01"
       }
