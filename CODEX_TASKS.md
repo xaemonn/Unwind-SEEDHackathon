@@ -47,10 +47,9 @@ and that every healthy agent's work survived. Your job is to make the demo hard 
   four-instance LRU session isolation, shared provider quotas and bounded model jobs.
   Local `judge_check --task` passed; see `var/final-live-judge-evidence.json`.
 - T5 implemented: finale CLI, JSON/Markdown scorecards, dashboard prompt and scorecard panel.
-  Seeds 1 through 10 passed (`var/finale-check.log`). Browser visual verification remains
-  unavailable because the browser tool connection fails before opening a page.
-  The prompt endpoint completed a real AI task, rejected empty input and served the scorecard
-  (`var/dashboard-check.json`).
+  Seeds 1 through 10 passed (`var/finale-check.log`). Local Chrome verified login, scorecard,
+  trust display and a completed prompt on desktop and mobile (`var/dashboard-visual.log`).
+  The API also rejected empty input and served the scorecard (`var/dashboard-check.json`).
 - T6 implemented/tested: concurrent faults, faults during rollback, shared-record healthy writes,
   store outage/retry, contained restart, repeated attack after release and stolen-key attribution.
   Valid stolen-key activity within the owner's permissions remains indistinguishable from legitimate use.
@@ -62,6 +61,8 @@ and that every healthy agent's work survived. Your job is to make the demo hard 
 - T7: current Docker image builds and `judge_check` passes against it; see
   `var/container-judge-evidence.json`. README includes commands, limits, Q&A and research sources.
   Public Railway deployment remains pending explicit approval and separate low-limit keys.
+  The [MCP handoff](judge/README.md) includes client configs and hosting instructions. The local
+  Docker check passed with a named smoke-test session (`var/finals-mcp-smoke.json`).
   Nothing has been pushed or published.
 
 ### T1. Close the known detection and repair gaps (from README "Known limits")

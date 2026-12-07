@@ -51,9 +51,10 @@ class Check:
         print(f"  {'PASS' if ok else 'FAIL'}  {name}")
 
 
-async def run(url: str, task: bool) -> dict[str, Any]:
+async def run(url: str, task: bool, session_name: str | None = None) -> dict[str, Any]:
     started = time.time()
-    async with httpx.AsyncClient(timeout=60) as http, streamable_http_client(url, http_client=http) as (r, w, _), \
+    headers = {"X-Session": session_name} if session_name else None
+    async with httpx.AsyncClient(timeout=60, headers=headers) as http, streamable_http_client(url, http_client=http) as (r, w, _), \
             ClientSession(r, w) as session:
         t0 = time.perf_counter()
         await session.initialize()
@@ -147,10 +148,11 @@ def main() -> None:
     parser.add_argument("url", help="the /mcp link, e.g. https://example.up.railway.app/mcp")
     parser.add_argument("--output", type=Path, help="save the evidence as JSON")
     parser.add_argument("--task", action="store_true", help="also wait for a real AI task to finish (uses AI quota)")
+    parser.add_argument("--session", help="run all checks and resets in a named X-Session demo instance")
     args = parser.parse_args()
     print(f"checking {args.url}")
     try:
-        evidence = anyio.run(run, args.url, args.task)
+        evidence = anyio.run(run, args.url, args.task, args.session)
     except Exception as exc:  # report, don't traceback: this runs in front of people
         while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
             exc = exc.exceptions[0]

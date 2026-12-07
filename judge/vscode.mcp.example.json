@@ -1,0 +1,11 @@
+{
+  "servers": {
+    "unwind": {
+      "type": "http",
+      "url": "https://YOUR-RAILWAY-DOMAIN/mcp",
+      "headers": {
+        "X-Session": "judge-01"
+      }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+# Unwind finale MCP handoff
+
+The submission checklist calls for a public HTTPS URL using Streamable HTTP, with no login and no tunnel. The project notes also list repository sharing, slides, a document, and a demo video. Check the organizer’s form for the exact fields and deadline. [Project submission checklist](../context.md#submission-checklist)
+
+## What to give judges
+
+Once the hosted endpoint passes the external check, copy this block into the form or handoff and replace the placeholder with the actual Railway hostname. If the form asks for MCP JSON, provide the template for the judges’ client with the same URL filled in.
+
+```text
+Name: Unwind
+MCP URL: https://YOUR-RAILWAY-DOMAIN/mcp
+Transport: Streamable HTTP
+Authentication: None
+First prompt: Use Unwind to list the agents and check system health.
+```
+
+- **Claude Code:** Save [the template](claude.mcp.example.json) as `.mcp.json` at the project root, or run `claude mcp add --transport http unwind https://YOUR-RAILWAY-DOMAIN/mcp --header "X-Session: judge-01"`. [Claude Code MCP docs](https://code.claude.com/docs/en/mcp)
+- **Claude web or Desktop:** Add a custom connector with the exact `/mcp` URL and select **No sign-in**. A URL-only connection uses the server’s `default` session. [Claude connector docs](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+- **VS Code:** Save [the VS Code template](vscode.mcp.example.json) as `.vscode/mcp.json`. [VS Code MCP docs](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
+
+For concurrent judges whose clients support custom headers, assign different `X-Session` values. The demo keeps four instances total, including the default while it is resident. Give the team’s rehearsal and the judges separate session names. The public demo uses sample store data and a shared model budget. Keep all provider and operator credentials in team-controlled settings.
+
+`run_task` gives the judge a task ID. Ask the client to poll `get_task` for the final answer. During the timed evaluation, preserve the session so the judges can inspect its journal, incidents and recovery evidence.
+
+## Recommended hosting setup
+
+Use one always-on Railway service built from the tested commit and the root `Dockerfile`. The checked-in `railway.json` sets one replica, disables sleeping and sets `/health` as the startup check. The service listens on the platform’s `PORT`. Generate a Railway HTTPS domain for that service and append `/mcp`. One replica keeps the in-memory session routing and local state together. [Railway Dockerfile docs](https://docs.railway.com/builds/dockerfiles), [Railway public networking](https://docs.railway.com/networking/public-networking)
+
+Use a dedicated demo service with separate low-limit `GROQ_API_KEY` and `GEMINI_API_KEY` values in service variables. Start with **at least 1 GiB RAM** for four sessions, then measure during the hosted rehearsal. The local container used about 555 MiB with four initialized sessions after basic reads, already above the older 512 MB checklist estimate. A paid always-on Render Docker service is a fallback. Render’s free service sleeps after inactivity, which conflicts with the checklist. [Render web services](https://render.com/docs/web-services), [Render free instance behavior](https://render.com/docs/free)
+
+The demo seeds fresh data after a process restart. Export evidence before restarting or redeploying and keep the release fixed during judging. A persistent disk alone will not change the demo’s reset behavior.
+
+## Release verification
+
+With the final URL, run this from an independent network in a fresh test session. The check writes and resets sample data in that session and uses model quota with `--task`.
+
+```powershell
+.\.venv\Scripts\python -m scenarios.judge_check https://YOUR-RAILWAY-DOMAIN/mcp --session finals-smoke --task --output var/finals-public-evidence.json
+```
+
+Then connect using the judges’ actual MCP client and confirm that it lists the tools and completes a request. Send the URL and the matching config only after these checks. For a same-machine rehearsal, substitute `http://127.0.0.1:8850/mcp` while the local judge container is running.

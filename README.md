@@ -154,6 +154,8 @@ the model itself refused the injected instruction. The gateway still recorded th
 
 ## Judge endpoint (public MCP, no login)
 
+The [finale MCP handoff](judge/README.md) has copyable judge config templates, the recommended hosting setup and the external verification command.
+
 `python -m scenarios.judge` serves 16 tools at `/mcp` (Streamable HTTP) with its own sample store, gateway and
 agents behind it. `railway.json` deploys it from the `Dockerfile` as one replica with `/health` as the check.
 Because anyone with the link can call it:
@@ -212,6 +214,10 @@ security audits. The recommendations below are engineering conclusions for this 
 | [The Off-Switch Game](https://ijcai.org/Proceedings/2017/32) | Models incentives surrounding human intervention and uncertainty about the agent's objective. | Do not grant a model permission to modify its gateway policy, operator approvals or journal keys. Evaluate operator controls as part of the system's threat model. |
 | [Enter the Matrix](https://arxiv.org/abs/1703.10284) | Explores redirecting an interrupted agent into a virtual environment, demonstrated in a grid world. | The forked sandbox has a related operational shape. Add a sandbox-fidelity test corpus for reads, writes and external effects; avoid claiming the paper proves this LLM implementation safe. |
 | [LangChain Agent Inbox](https://github.com/langchain-ai/agent-inbox) | Human review UX reference; the repository is archived. | Borrow the explicit review-and-resume interaction pattern without adding an archived dependency. Show the exact plan and distinct operator approvals before applying a decision. |
+| [AgentDojo](https://github.com/ethz-spylab/agentdojo) | Evaluates whether a model completes legitimate tool tasks under adversarial conditions. | Add a held-out evaluation with real models. Score legitimate task completion and verified final store state separately from detector hits. |
+| [Rubrik Agent Rewind](https://www.rubrik.com/content/dam/rubrik/en/resources/solutions-brief/sb-rubrik-agent-rewind.pdf) | Uses immutable snapshots as a recovery source. | Add independently stored checkpoints for DB state and the signed journal. Keep selective undo for live recovery and use snapshots to establish a trusted recovery baseline. |
+| [Temporal activity definitions](https://docs.temporal.io/activity-definition) | Explains why an external action may succeed just before its worker loses the acknowledgment. | Carry one stable idempotency key through dispatch and retry. Verify the result against the destination before replaying an action with an uncertain outcome. |
+| [RFC 9162](https://www.rfc-editor.org/rfc/rfc9162.html) | Defines inclusion and consistency proofs for an append-only Merkle log. | For longer runs, add a signed checkpoint and compact receipt proofs so a judge can verify an entry without downloading the subsequent journal entries. |
 
 Recommended next work after the finale, in priority order:
 

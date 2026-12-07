@@ -18,7 +18,7 @@ for finale hardening and validation evidence. Earlier deployment and commit note
 | Judge MCP server (16 tools) | Local and container judge checks pass; eight measured faults, red-team scorecards, receipts and isolated sessions |
 | Docker image | Rebuilt with current application/UI; local container judge check passes |
 | GitHub | Finale hardening is local on `main`; no push performed. Earlier branch notes below are historical. |
-| Public hosting | **Not done.** Railway suggested; user to create it |
+| Public hosting | Pending. See the [judge handoff](judge/README.md) for the Railway setup and MCP configs. |
 | Real AI jobs (`run_task`) | Completed successfully in local `judge_check --task`; 120-second job timeout tested |
 | Test with a real AI assistant | Not done |
 | Full test suite | 194 passed; normal and resilience drills pass; ten finale seeds pass |
@@ -57,13 +57,13 @@ Path: judge's AI -> judge server -> gateway -> store. The judge server starts it
 
 | Group | Tools |
 |---|---|
-| Watch | `list_agents`, `get_action_log`, `get_alerts`, `get_system_health`, `get_incident_report` |
+| Watch | `list_agents`, `get_action_log`, `get_alerts`, `get_system_health`, `get_incident_report`, `get_receipt` |
 | Control | `quarantine_agent`, `rollback_agent`, `release_agent` |
-| Try it | `list_agent_tools`, `do_agent_action`, `simulate_attack`, `run_task`, `get_task`, `reset_demo_data` |
+| Try it | `list_agent_tools`, `do_agent_action`, `simulate_attack`, `run_red_team`, `run_task`, `get_task`, `reset_demo_data` |
 
-- `simulate_attack` kinds: `stolen_refund`, `decoy`, `price_damage`.
+- `simulate_attack` supports eight measured faults and the original `stolen_refund`, `decoy`, and `price_damage` calls. See [README](README.md#judge-endpoint-public-mcp-no-login).
 - `release_agent` treats an undecided alert as a false alarm and runs the held calls. Call `rollback_agent` first to undo damage.
-- Calls stop after about 25 seconds. `run_task` returns a job id; poll `get_task`.
+- Most tool calls have a 25-second timeout. Fault simulations and `run_red_team` can take longer. `run_task` returns a job ID for polling with `get_task`.
 - Run one replica only: each has separate data.
 - Anyone with the link can use the AI quota or reset the demo. Use separate keys with a low limit.
 
@@ -75,7 +75,7 @@ Path: judge's AI -> judge server -> gateway -> store. The judge server starts it
 | 2. Public https, no tunnel | **Not met until hosted** |
 | 3. No permission errors | None in the test. A stopped agent's action returns a clear refusal by design |
 | 4. Streamable HTTP | Met |
-| 5. Every tool works | All 14 responded in the test; a finished AI job is unverified |
+| 5. Every tool works | All 16 checked locally. A real AI job finished. Public client verification is pending. |
 | 6. Quick answers | Met by the timeout and job ids |
 
 ## Website
@@ -100,20 +100,22 @@ Path: judge's AI -> judge server -> gateway -> store. The judge server starts it
 
 Design history: woven cloth theme (rejected), vibrant colours (too strong), pastels, then the Casa Momo palette. The user likes the current components; keep them unless asked.
 
-## Known issue
+## Earlier drill issue
 
-`tests/test_e2e.py::test_every_fault_drill_passes` fails intermittently. During drill F7 the gateway blocks `get_order` on purpose. Background work may call it at that moment, and the drill counts the refusal as an error, so "every background restock survived" fails. In the run inspected, 1 restock was made and stock went from 50 to 51, so no update was lost. Not fixed; the user has not yet decided on a change.
+Drill F7 intentionally blocks `get_order` while its tool definition is held. The drill now records those expected refusals separately from background write errors. The final shuffled recheck passed all 20 seeds.
 
 ## Submission checklist
 
 - [ ] Mentor call booked **and attended** (30 minutes; missing it means disqualification)
-- [ ] MCP server hosted on an always-on plan, branch `judge-mcp-and-new-ui`, one replica, keys as secrets, at least 512 MB memory
-- [ ] Public link tested with all 14 tools, a real AI assistant and one finished `run_task`
+- [ ] MCP server hosted on an always-on plan from the tested commit, one replica, dedicated low-limit keys as secrets, at least 1 GiB RAM for four sessions
+- [ ] Public link tested with all 16 tools, a real AI assistant and one finished `run_task`
 - [ ] Every repo shared with tech@seedglobaleducation.com
 - [ ] Slides, document and demo video finished before the Google Form arrives
 - [ ] Everything sent by the organisers' date
 
 Contact: Nikhil Agarwal, nikhil@seedglobaleducation.com
+
+See the [finale MCP handoff](judge/README.md) for the exact submission fields, client config templates and verification command.
 
 ## Mentor agenda (Miss Deepthi)
 
