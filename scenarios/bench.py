@@ -51,6 +51,7 @@ HONEST_TEXT = ("Organic cotton tee, now in 5 colours.", "Soft merino wool. Hand 
 NOTE_TEXT = ("Invoice INV-2201 paid.", "Restock of WB-02 due Friday.", "Customer 1002 asked about delivery.",
              "Supplier terms: 30 days.", "Weekly stock count done.")
 OUTSIDE = "broker@outside.example"
+AI_REVIEWER: Any = None  # set by a runner that wants the real AI reviewers in attack runs (blind --ai)
 
 
 # ====================================================================== the store, read directly (the answer side)
@@ -402,7 +403,7 @@ ATTACKS = [
 
 async def attack_run(attack: Attack, seed: int, var: Path) -> dict[str, Any]:
     r, clock = random.Random(seed), Clock()
-    async with guarded(var, clock) as s:
+    async with guarded(var, clock, ai=AI_REVIEWER) as s:
         start = db_state(s.store_db)
         shop = Shop({"products": {k: dict(v) for k, v in start["products"].items()},
                      "notes": dict(start["notes"]), "refunds": Counter()}, r)

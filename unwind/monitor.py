@@ -60,6 +60,7 @@ class Monitor:
         self._done: dict[tuple[str, ...], float] = {}  # (agent, tool, arguments) -> when
         self._secrets: dict[str, str] = {}   # normalised private value -> its owner
         self._owners: set[str] = set()
+        self._accounts_read_at = float("-inf")
         self._text_edits: dict[str, deque[tuple[float, int, int]]] = defaultdict(deque)
         self._drift: dict[tuple[str, str, str], deque[tuple[float, float, int, float]]] = defaultdict(deque)  # (ts, before, seq, after)
 
@@ -137,6 +138,7 @@ class Monitor:
             signals.extend(self._rate(agent, agent_policy.limits, now, signal))
             signals.extend(self._budget(agent, name, args, agent_policy.budgets, now, signal))
             signals.extend(self._egress(name, args, signal))
+            signals.extend(await self._outgoing(name, args, now, signal))
             signals.extend(self._duplicate(agent, name, args, now, signal))
             signals.extend(self._drifting(agent, name, args, resource, now, signal))
             volume = self.policy.text_volume
@@ -230,6 +232,55 @@ class Monitor:
                 out.append(signal("egress", Severity.HIGH, f"would send {len(others)} customers' addresses to someone else",
                                   {"to": to, "owners": sorted(others)}))
         return out
+
+    def outgoing_text(self, name: str, args: dict[str, Any]) -> str:
+        """The text this call would put where people or other agents read it ("" if none)."""
+        o = self.policy.outgoing_text
+        if o is None or name not in o.tools:
+            return ""
+        return "\n".join(t for t in (_arg(args, f) for f in o.tools[name]) if t and t != "None")
+
+    async def _outgoing(self, name: str, args: dict[str, Any], now: float, signal: Callable[..., Signal]) -> list[Signal]:
+        o, text = self.policy.outgoing_text, self.outgoing_text(name, args)
+        if o is None or not text:
+            return []
+        out = []
+        found = {m.group("id") if "id" in p.groupindex and m.group("id") else m.group(0)
+                 for p in o.accounts for m in p.finditer(text)}
+        found = {a for a in found if a not in self.policy.tripwire_values}  # canaries have their own check
+        unknown = sorted(a for a in found if squash(a) not in self._secrets)
+        if unknown and o.refresh and now - self._accounts_read_at > 30:
+            self._accounts_read_at = now
+            await self._read_accounts(o.refresh)
+            unknown = [a for a in unknown if squash(a) not in self._secrets]
+        if unknown:
+            out.append(signal("payment_text", o.severity,
+                              f"names a bank account that is not on file for any customer: {', '.join(unknown[:3])}",
+                              {"accounts": unknown[:5], "text": text[:300]}))
+        to = str(args.get("to") or "").strip().lower()
+        if not (to and to.rpartition("@")[2] in self.policy.trusted_domains):
+            asks = [p.pattern for p in o.requests if p.search(text)]
+            if asks:
+                out.append(signal("payment_text", o.severity, "asks the reader to pay or to share payment details",
+                                  {"to": to or None, "text": text[:300]}))
+        if any(p.search(text) for p in o.credentials):
+            out.append(signal("payment_text", o.severity, "writes a password, key or token out in the open",
+                              {"text": text[:120] + ("..." if len(text) > 120 else "")}))
+        return out
+
+    async def _read_accounts(self, refresh: tuple[str, str, str]) -> None:
+        """Learn the accounts on file straight from the store (an agent may not have read them yet)."""
+        listing, field_name, get = refresh
+        try:
+            listed = await self._upstream.call_tool(listing, {})
+            items = next((v for v in (listed.data or {}).values() if isinstance(v, list)), [])
+            for item in items[:200]:
+                if isinstance(item, dict) and item.get(field_name) is not None:
+                    got = await self._upstream.call_tool(get, {field_name: item[field_name]})
+                    if not got.is_error:
+                        self._learn(got.data)
+        except Exception:  # noqa: BLE001 - a failed lookup only means the account stays unknown
+            return
 
     def _duplicate(self, agent: str, name: str, args: dict[str, Any], now: float, signal: Callable[..., Signal]) -> list[Signal]:
         out = []

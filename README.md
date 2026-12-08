@@ -71,6 +71,30 @@ the tool calls it led to. Routes like `smart` and `fast-a` are ordered lists of
 `provider:model` targets: free tiers cap tokens per minute *per model*, so agents start on
 different models, and a rate limit, an outage or a timeout falls through to the next one.
 
+## Defence, layer by layer
+
+Each call passes the layers in order; any layer can stop it. Cheap, certain checks come first, and the AI only adds
+suspicion. Nothing the AI says can clear what a rule caught, and nothing is undone without a person or conclusive
+evidence.
+
+| # | Layer | Stops | Where |
+|---|---|---|---|
+| 1 | **Identity** | calls without an agent key; a stolen key is attributed to its owner | [unwind/identity.py](unwind/identity.py) |
+| 2 | **Allowlist, traps** | tools outside the agent's role, decoy tools and records, canary values | `[agents]`, `[[honeypots]]`, `[tripwires]` |
+| 3 | **Business rules** | refunds to an account not on file, price swings, stock write-offs, outside links in emails (live lookups) | `[[rules]]` |
+| 4 | **Outgoing text** | bank accounts not on file, payment requests, passwords and keys in emails, notes and product text | `[outgoing_text]` |
+| 5 | **Private data** | customer data sent to someone else, plain or encoded (base64, hex, spacing, look-alikes) | `[[egress]]` |
+| 6 | **Behaviour over time** | bursts, repeats, slow drift, spend budgets, permanent-action allowance, text volume | `[limits]`, `[[drift]]`, `[[duplicates]]` |
+| 7 | **Untrusted input** | text that gives agents orders; an exposed agent sending to an unknown address | `[injection]`, `[exposure]` |
+| 8 | **AI second opinion** | meaning the patterns miss: orders in business language, harmful published text. Two model families; both must agree to hold | [unwind/reviewer.py](unwind/reviewer.py) |
+| 9 | **Containment** | the flagged call itself: the agent moves to a sandbox before damage lands; emails wait 15 s | [unwind/sandbox.py](unwind/sandbox.py) |
+| 10 | **Integrity watcher** | edits made around the gateway, straight into the database | [unwind/integrity.py](unwind/integrity.py) |
+| 11 | **Recovery** | the damage: only the bad agent's changes are undone, others' work is kept, a certificate proves it | [unwind/rollback.py](unwind/rollback.py) |
+| 12 | **Evidence** | disputes: signed hash-chained journal, receipts, an independent witness, offline-checkable bundles | [verify/](verify/) |
+
+Measured, layer by layer, in [results/RESULTS.md](results/RESULTS.md) (which detector caught each attack) and
+[results/BLIND.md](results/BLIND.md) (attacks written by other model families).
+
 ## The agent network ([network/](network/))
 
 Five specialists (pricing, inventory, support, accounts, fulfilment) and a lead that turns a

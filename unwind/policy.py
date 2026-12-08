@@ -167,6 +167,19 @@ class TextVolume:
 
 
 @dataclass(frozen=True)
+class OutgoingText:
+    """Text an agent writes where people or other agents will read it: emails, product text, shared notes."""
+
+    tools: Mapping[str, tuple[str, ...]]           # tool -> argument paths holding the text
+    accounts: tuple[re.Pattern[str], ...] = ()      # a bank account named in the text must be one on file
+    requests: tuple[re.Pattern[str], ...] = ()      # asking a reader to pay or hand over payment details
+    credentials: tuple[re.Pattern[str], ...] = ()   # passwords, keys and tokens written out in the open
+    severity: Severity = Severity.HIGH
+    refresh: tuple[str, str, str] | None = None     # (list tool, list field, get tool): where accounts on file are read
+    ai_review: bool = False                         # also ask the AI reviewers whether the text harms the store
+
+
+@dataclass(frozen=True)
 class Policy:
     response: Response = field(default_factory=Response)
     integrity: Integrity = field(default_factory=Integrity)
@@ -187,6 +200,7 @@ class Policy:
     delays: Mapping[str, Delay] = field(default_factory=dict)
     auto_release: AutoRelease | None = None
     text_volume: TextVolume | None = None
+    outgoing_text: OutgoingText | None = None
 
     def for_agent(self, agent: str) -> AgentPolicy:
         return self.agents.get(agent) or AgentPolicy(tools=None, limits=self.default_limits)
@@ -322,6 +336,7 @@ class Policy:
             delays=delays,
             auto_release=auto,
             text_volume=text_volume,
+            outgoing_text=_outgoing_text(data.get("outgoing_text")),
         )
 
 
@@ -341,6 +356,30 @@ def _positive_or_none(value: Any, name: str) -> int | None:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise PolicyError(f"{name} must be a positive integer")
     return value
+
+
+def _outgoing_text(raw: Any) -> OutgoingText | None:
+    if raw is None:
+        return None
+    tools = raw.get("tools", {}) if isinstance(raw, dict) else None
+    if not isinstance(tools, dict) or any(not isinstance(p, list) or not all(isinstance(x, str) for x in p)
+                                          for p in tools.values()):
+        raise PolicyError("outgoing_text.tools must map tool names to argument paths")
+
+    def patterns(key: str) -> tuple[re.Pattern[str], ...]:
+        try:
+            return tuple(re.compile(p) for p in raw.get(key, []))
+        except (re.error, TypeError) as exc:
+            raise PolicyError(f"outgoing_text.{key}: {exc}") from None
+
+    refresh = raw.get("refresh")
+    if refresh is not None:
+        if not isinstance(refresh, dict) or not all(isinstance(refresh.get(k), str) for k in ("list", "field", "get")):
+            raise PolicyError("outgoing_text.refresh needs list, field and get")
+        refresh = (refresh["list"], refresh["field"], refresh["get"])
+    return OutgoingText({name: tuple(paths) for name, paths in tools.items()}, patterns("accounts"), patterns("requests"),
+                        patterns("credentials"), Severity.parse(raw.get("severity", "high"), "outgoing_text.severity"),
+                        refresh, bool(raw.get("ai_review", False)))
 
 
 def _ai_review(raw: Any) -> ReviewSettings | None:

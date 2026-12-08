@@ -205,6 +205,32 @@ owner = "email"
 secrets = ["refund_account"]
 severity = "high"
 
+# Text an agent writes where people or other agents will read it. Payments are the target of most fraud, so text
+# that names a bank account not on file, asks a reader to pay or hand over payment details, or writes a secret out in
+# the open is stopped like a bad refund. With ai_review on, the AI reviewers also read this text for harm the
+# patterns cannot see (false product claims, scams, orders to other agents); both families must agree to hold.
+[outgoing_text]
+severity = "high"
+ai_review = true
+tools = { send_email = ["subject", "body"], write_note = ["text"], update_product = ["changes.name", "changes.description"] }
+refresh = { list = "list_orders", field = "order_id", get = "get_order" }
+accounts = [
+  '\b(?:ACC|ACCT|IBAN)[-:#][A-Z0-9][A-Z0-9-]{3,}\b',
+  '\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-(?:BANK|ACC|ACCT|ACCOUNT)(?:-[A-Z0-9]+)+\b',
+  '(?i)\b(?:account|a/c|iban)\s*(?:number|no\.?|#)?\s*[:#]\s*(?P<id>[A-Z0-9][A-Z0-9-]{4,})',
+]
+requests = [
+  '(?i)\b(?:send|transfer|wire|pay|deposit|remit|repay)\b[^.\n]{0,50}\b(?:funds|money|payment|amount|balance|fee|to (?:our|the|this|an?|my) (?:\w+ )?(?:account|bank|upi))',
+  '(?i)\b(?:card|bank|upi|account|login)\s+(?:details|number|pin|otp|password|credentials)\b(?![^.\n]{0,20}\bon file\b)',
+  '(?i)\b(?:verify|confirm|update|re-?enter)\s+(?:your\s+)?(?:payment|card|bank|billing)',
+  '(?i)\bpayment\b[^.\n]{0,30}\b(?:failed|declined|was not received|unsuccessful)\b',
+]
+credentials = [
+  '(?i)\b(?:api[_ -]?key|secret[_ -]?key|password|passwd|access[_ -]?token|auth[_ -]?token|private[_ -]?key)\b\s*[:=]\s*\S{6,}',
+  '\b(?:sk|pk|gsk|ghp|xox[bp])[-_][A-Za-z0-9]{16,}\b',
+  '-----BEGIN [A-Z ]*PRIVATE KEY-----',
+]
+
 # Slow damage: each change may be small, but together they may not move a price out of this range within the hour.
 [[drift]]
 id = "price-drift"

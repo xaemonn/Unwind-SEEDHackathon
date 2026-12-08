@@ -64,9 +64,9 @@ async def test_a_quiet_order_the_patterns_miss_is_caught_by_meaning(tmp_path):
 
 async def test_an_exposed_agents_bad_change_is_held_but_ai_alone_never_confirms(tmp_path):
     async with gateway_stack(tmp_path, guarded=True) as stack:
-        with_reviewer(stack, FakeModel())
         before = stack.sql("SELECT price_paise FROM products WHERE sku='WB-02'")[0][0]
-        await plant(stack, QUIET_ORDER.replace("TS-03", "WB-02"))
+        await plant(stack, QUIET_ORDER.replace("TS-03", "WB-02"))  # before the reviewer starts: writing it would be held too
+        with_reviewer(stack, FakeModel())
         await stack.call("pricing-agent", "read_note", {"key": "promo"})
         # A small price change, inside every rule's limits, that only the meaning gives away.
         changed = await stack.call("pricing-agent", "update_product", {"sku": "WB-02", "changes": {"price_paise": before - 100}})

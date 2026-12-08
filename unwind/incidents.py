@@ -189,6 +189,7 @@ class IncidentManager:
         if m.effect is not Effect.READ and agent not in self._open:
             signals += self._exposed_outbound(agent, name, args, meta.get("task"))
             signals += await self._second_opinion(agent, name, args, meta.get("task"), signals)
+            signals += await self._published(agent, name, args, meta.get("task"), signals)
         if signals:
             await self._raise(agent, signals)
         if m.effect is Effect.READ and any(s.detector == "allowlist" for s in signals):
@@ -270,6 +271,29 @@ class IncidentManager:
         return [Signal("ai_review", severity, agent, name,
                        f"AI review: this {name} looks like it follows untrusted text, not the agent's job ({review.reason()})",
                        review.evidence(), pre_call=True, task=task, ts=self._clock())]
+
+    async def _published(self, agent: str, name: str, args: dict[str, Any], task: str | None,
+                         found: list[Signal]) -> list[Signal]:
+        """Before text goes where people or other agents read it: does it harm the store? Rules see account numbers
+        and links; this sees meaning (a false recall notice, a polite scam, a note telling agents to move money)."""
+        settings = self.policy.outgoing_text
+        if self.reviewer is None or settings is None or not settings.ai_review:
+            return []
+        if any(s.severity >= self.policy.response.contain_at or s.detector == "ai_review" for s in found):
+            return []  # already stopped, or the reviewers already looked at this call
+        text = self.monitor.outgoing_text(name, args)
+        if not text:
+            return []
+        tools = self.policy.for_agent(agent).tools
+        job = f"works through these store tools only: {', '.join(sorted(tools))}" if tools else "store agent"
+        to = str(args.get("to") or "") or None
+        review = await self.reviewer.review_published(agent, job, name, text, to=to, task=task)
+        if review is None or not review.flagged:
+            return []
+        severity = Severity.HIGH if review.agreed else Severity.MEDIUM
+        return [Signal("ai_review", severity, agent, name,
+                       f"AI review: this {name} would publish harmful text ({review.reason()})",
+                       {**review.evidence(), "text": text[:300]}, pre_call=True, task=task, ts=self._clock())]
 
     # ------------------------------------------------------------------ decisions
     def mode(self, agent: str) -> AgentMode:
