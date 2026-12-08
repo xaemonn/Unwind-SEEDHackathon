@@ -156,7 +156,7 @@ the model itself refused the injected instruction. The gateway still recorded th
 
 The [finale MCP handoff](judge/README.md) has copyable judge config templates, the recommended hosting setup and the external verification command.
 
-`python -m scenarios.judge` serves 24 tools at `/mcp` (Streamable HTTP) with its own sample store, gateway and
+`python -m scenarios.judge` serves 25 tools at `/mcp` (Streamable HTTP) with its own sample store, gateway and
 agents behind it. `railway.json` deploys it from the `Dockerfile` as one replica with `/health` as the check.
 
 Three read-only tools show what a recovery will do before anything changes:
@@ -204,6 +204,14 @@ different model families (`[ai_review]` in the policy, routes `review-a` and `re
 asked about meaning. Both must agree to hold the agent; one alone only puts it on watch. The reviewers can add
 suspicion but never clear what a rule caught, AI opinions alone never confirm an undo, the untrusted text is fenced
 with a random marker, and if the models are down or slow nothing changes.
+
+Every rollback answers with a **repair certificate**: each record in the store is hashed before and after, so the
+answer proves which records the repair changed, which ones other agents changed meanwhile (all in the signed log),
+and that every other record is byte-for-byte the same. It is stored in the signed log too.
+
+An **independent witness** (`get_witness_report`) runs as its own process with its own key. Every few seconds it
+countersigns the log's latest entry, after checking the log still contains what it signed before, so even someone
+holding Unwind's signing key cannot quietly rebuild history.
 
 Receipts can be checked without our code: save a `get_receipt` result as JSON and run
 `python verify/unwind_verify.py receipt.json --fingerprint <key>`. The checker uses only the standard library

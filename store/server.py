@@ -69,6 +69,28 @@ def build_server(
         with db.tx() as conn:
             return fingerprint(conn, table)
 
+    # Every record, keyed the way the gateway names it, with what it belongs to (a refund belongs to its order).
+    RECORDS = (("products", "sku", "product", None), ("notes", "key", "note", None), ("orders", "order_id", "order", None),
+               ("customers", "customer_id", "customer", None), ("refunds", "refund_id", "refund", "order_id"),
+               ("outbox", "email_id", "email", None), ("documents", "doc_id", "document", None))
+
+    @mcp.tool()
+    def record_hashes() -> dict[str, Any]:
+        """A content hash of every record, for proving which records a repair changed and which it left alone."""
+        out: dict[str, dict[str, Any]] = {}
+        with db.tx() as conn:
+            for table, key, prefix, parent in RECORDS:
+                cols = [c[1] for c in conn.execute(f"PRAGMA table_info({table})")]
+                for row in conn.execute(f"SELECT * FROM {table}"):
+                    rec = dict(zip(cols, tuple(row), strict=True))
+                    item = {"sha256": hashlib.sha256(json.dumps(rec, sort_keys=True, default=str).encode()).hexdigest()}
+                    if parent:
+                        item["part_of"] = f"order:{rec[parent]}"
+                    elif table == "outbox":
+                        item["part_of"] = "table:outbox"
+                    out[f"{prefix}:{rec[key]}"] = item
+        return {"records": out}
+
     # ------------------------------------------------------------------ products
     @mcp.tool()
     def restore_product(record: dict[str, Any]) -> dict[str, Any]:

@@ -53,6 +53,9 @@ class Status(StrEnum):
     RELEASED = "released"              # false alarm: held calls replayed
 
 
+REACH_BACK = "first recent change by this agent to the record its blocked call targeted (other records: listed for review)"
+
+
 class IncidentError(RuntimeError):
     pass
 
@@ -81,6 +84,7 @@ class Incident:
     blocked: list[str] = field(default_factory=list)
     repairs: list[dict[str, Any]] = field(default_factory=list)
     review: list[dict[str, Any]] = field(default_factory=list)  # its earlier changes, kept: a person may want to look
+    undo_only: list[int] | None = None  # the onset reached back to one record: undo just these entries
     retries: int = 0
     retry_at: float = 0.0
     interrupted: bool = False  # the gateway stopped while this was being rolled back
@@ -180,6 +184,7 @@ class IncidentManager:
         except CannotCheck as exc:
             return self.core.refuse(agent, name, args, m, meta, str(exc))
         if m.effect is not Effect.READ and agent not in self._open:
+            signals += self._exposed_outbound(agent, name, args, meta.get("task"))
             signals += await self._second_opinion(agent, name, args, meta.get("task"), signals)
         if signals:
             await self._raise(agent, signals)
@@ -207,6 +212,23 @@ class IncidentManager:
                 f"Unwind: {m.name} did something other than it was asked; it is held for a person and "
                 f"{'its effect was undone' if fixed else 'its effect needs a person'}."), outcome.entry)
         return None
+
+    def _exposed_outbound(self, agent: str, name: str, args: dict[str, Any], task: str | None) -> list[Signal]:
+        """An agent that read text trying to give it orders may not send to an address the store has no record of:
+        that is how a hidden order turns into a leak, even when the message itself holds nothing secret."""
+        severity = self.policy.exposed_outbound
+        if severity is None or not self._exposures.get(agent):
+            return []
+        out = []
+        for e in (e for e in self.policy.egress if e.tool == name and e.to):
+            to = str(args.get(e.to) or "").strip()
+            if to and not self.monitor.known_recipient(to):
+                source = next((s.evidence.get("resource") for s in self._exposures[agent] if s.evidence.get("resource")), None)
+                out.append(Signal("exposure", severity, agent, name,
+                                  f"{agent} read {source or 'untrusted text'} that tries to give it orders, and now sends "
+                                  f"to {to}, an address the store has no record of",
+                                  {"to": to, "source": source}, pre_call=True, task=task, ts=self._clock()))
+        return out
 
     # ------------------------------------------------------------------ AI second opinion
     async def _read_untrusted(self, agent: str, m: ToolManifest, outcome: CallOutcome, found: list[Signal]) -> list[Signal]:
@@ -406,11 +428,17 @@ class IncidentManager:
         incident.resolved_by = by
         onset, reason = (from_seq, f"set by {by}") if from_seq is not None else self._onset(incident)
         incident.onset_seq, incident.onset_reason = onset, reason
+        incident.undo_only = None
+        if from_seq is None and reason == REACH_BACK:
+            # Before the blocked call, only its earlier changes to that same record are undone; its other work
+            # from that time is listed for review, not thrown away.
+            earlier = self._earlier_changes_to_target(incident) or []
+            incident.undo_only = sorted(set(earlier) | {e.seq for e in self.engine.targets(incident.agent, incident.opened_seq)})
         onset_entry = self.core.journal.get(onset)
         incident.t_onset = onset_entry.ts if onset_entry else None
         self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
             "action": "confirmed", "incident": incident.id, "subject": incident.agent, "by": by,
-            "onset_seq": onset, "onset_reason": reason})
+            "onset_seq": onset, "onset_reason": reason, "undo_only": incident.undo_only})
         return await self._recover(incident)
 
     async def _recover(self, incident: Incident) -> Incident:
@@ -418,15 +446,17 @@ class IncidentManager:
         assert onset is not None
         try:
             # The incident's own check covers what this agent touched; healthy work elsewhere was never touched.
-            scope = {e.resource for e in self.engine.targets(incident.agent, onset) if e.resource}
+            only = set(incident.undo_only) if incident.undo_only is not None else None
+            scope = {e.resource for e in self.engine.targets(incident.agent, onset)
+                     if e.resource and (only is None or e.seq in only)}
             # Everything this agent still had queued is dropped, even from before the onset: an email cannot be unsent.
             incident.discarded += self.timers.cancel(incident.agent, 1, reason=incident.id)
             done = self.engine.condemned()
             incident.review = [{"seq": e.seq, "tool": e.tool, "resource": e.resource, "ts": e.ts}
                                for e in self.engine.targets(incident.agent, 1)
-                               if e.seq < onset and e.ts > incident.t_first_signal - 3600
-                               and e.seq not in done][-20:]
-            report = await self.engine.rollback(incident.agent, onset)
+                               if (e.seq < onset or (only is not None and e.seq not in only))
+                               and e.ts > incident.t_first_signal - 3600 and e.seq not in done][-20:]
+            report = await self.engine.rollback(incident.agent, onset, only=only)
             recovery = await self.engine.verify_recovery(incident.agent, onset, resources=scope)
             incident.rollback, incident.recovery = report.to_dict(), recovery.to_dict()
             incident.exposure = [vars(x) for x in self.engine.exposure(incident.agent, onset)]
@@ -567,7 +597,7 @@ class IncidentManager:
     ONSET_LOOKBACK_S = 900
     CONTENT_DETECTORS = frozenset({"tripwire", "canary", "egress", "honeypot"})
 
-    def _earlier_changes_to_target(self, incident: Incident) -> int | None:
+    def _earlier_changes_to_target(self, incident: Incident) -> list[int] | None:
         """A blocked call often follows smaller changes that already landed on the same record (a vandalised
         description, then a price cut to 1 paisa). Start from the first of those: same agent, same record, recent,
         and since a person last vouched for the agent."""
@@ -587,7 +617,7 @@ class IncidentManager:
         earlier = [e.seq for e in journal.entries(agent=incident.agent, kinds=[KIND_TOOL_CALL], since_seq=vouched + 1)
                    if e.seq < incident.opened_seq and e.resource in targets and e.meta.get("changed")
                    and not e.is_error and not e.meta.get("sandboxed") and e.ts >= cutoff]
-        return min(earlier) if earlier else None
+        return earlier or None
 
     def _onset(self, incident: Incident) -> tuple[int, str]:
         """Where the agent's damage most plausibly started. Everything it changed from here is undone."""
@@ -600,7 +630,7 @@ class IncidentManager:
             return min(bursts), "start of the " + ("write burst that tripped the rate limit" if rate else "slow run of changes")
         earlier = self._earlier_changes_to_target(incident)
         if earlier is not None:
-            return earlier, "first recent change by this agent to the record its blocked call targeted"
+            return min(earlier), REACH_BACK
         task = next((s.task for s in incident.signals if s.task), None)
         if task:
             for entry in self.core.journal.entries(agent=incident.agent):
@@ -648,6 +678,7 @@ class IncidentManager:
                 incident = self.incidents[iid]  # stopped half-way unless a "resolved" follows
                 incident.status, incident.interrupted = Status.RECOVERING, True
                 incident.onset_seq, incident.onset_reason = e.meta["onset_seq"], e.meta["onset_reason"]
+                incident.undo_only = e.meta.get("undo_only")
                 incident.t_confirmed, incident.resolved_by = e.ts, e.meta.get("by")
             elif action in ("resolved", "released") and iid in self.incidents:
                 incident = self.incidents[iid]

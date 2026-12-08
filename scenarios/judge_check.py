@@ -26,7 +26,7 @@ EXPECTED_TOOLS = {"list_agents", "get_action_log", "get_alerts", "quarantine_age
                   "get_system_health", "get_incident_report", "list_agent_tools", "do_agent_action", "simulate_attack",
                   "run_task", "get_task", "reset_demo_data", "get_receipt", "run_red_team", "get_damage_graph",
                   "compare_repair_strategies", "list_risky_actions", "learn_from_incident", "shadow_agent",
-                  "get_shadow_report", "plant_document", "compromise_agent"}
+                  "get_shadow_report", "plant_document", "compromise_agent", "get_witness_report"}
 
 
 class Check:
@@ -105,7 +105,10 @@ async def run(url: str, task: bool, session_name: str | None = None) -> dict[str
         preview = (await c.call("rollback_agent", agent="pricing-agent", from_seq=1, preview=True))["preview"]
         await c.call("rollback_agent", expect_error=True, agent="pricing-agent", from_seq=1, plan_digest="0" * 16)
         c.require("a rollback with a stale plan is refused", True)
-        await c.call("rollback_agent", agent="pricing-agent", from_seq=1, plan_digest=preview["plan_digest"])
+        undone = await c.call("rollback_agent", agent="pricing-agent", from_seq=1, plan_digest=preview["plan_digest"])
+        cert = undone.get("repair_certificate") or {}
+        c.require("the repair certificate proves every other record was left alone",
+                  cert.get("ok") is True and cert.get("left_alone", 0) > 0 and not cert.get("unexplained_changes"))
         after = await stock()
         ignore = {"stock": 0, "updated_at": 0}
         c.require("the bad agent's changes are undone", {**after, **ignore} == {**before, **ignore})
@@ -158,6 +161,9 @@ async def run(url: str, task: bool, session_name: str | None = None) -> dict[str
         c.require("receipt verifies offline", verify_receipt(receipt, expected_fingerprint=receipt["key_fingerprint"]))
         from verify.unwind_verify import check as independent_check
         c.require("the independent checker agrees", all(ok for _, ok, _ in independent_check(receipt)))
+        witnessed = await c.call("get_witness_report")
+        c.require("an independent witness has countersigned the log, and the log still matches",
+                  witnessed["ok"] and witnessed["checkpoints"] >= 1)
         scorecard = await c.call("run_red_team", n=1, seed=3)
         c.require("red team scorecard preserves concurrent healthy writes", scorecard["ok"])
 

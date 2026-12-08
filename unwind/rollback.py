@@ -11,6 +11,8 @@ Three operations, all driven by the journal:
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Any
@@ -76,6 +78,7 @@ class RollbackReport:
     steps: list[UndoStep] = field(default_factory=list)
     started_seq: int | None = None
     finished_seq: int | None = None
+    certificate: dict[str, Any] | None = None  # which records the repair changed, and proof the rest were left alone
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -185,6 +188,7 @@ class RollbackEngine:
                 "the call was forwarded but its outcome was never recorded (gateway stopped mid-call?); check by hand",
             ))
 
+        before = None if dry_run else await self._record_hashes()
         undone = self._undone_map()
         bad = self._condemned((agent, from_seq, only))
         simulated: dict[str, dict[str, Any] | None] = {}  # dry run: records as they would be after earlier steps
@@ -202,12 +206,48 @@ class RollbackEngine:
             report.steps.append(step)
 
         if not dry_run:
+            report.certificate = self._certify(report, before, await self._record_hashes())
             report.finished_seq = self.journal.append(
                 agent=GATEWAY_AGENT, kind=KIND_CONTROL,
                 meta={"action": "rollback_finished", "target_agent": agent, "from_seq": from_seq,
-                      "counts": report.counts(), "started": report.started_seq},
+                      "counts": report.counts(), "started": report.started_seq, "certificate": report.certificate},
             ).seq
         return report
+
+    # ------------------------------------------------------------------ repair certificate
+    async def _record_hashes(self) -> dict[str, dict[str, Any]] | None:
+        try:
+            result = await self.core.upstream.call_tool("record_hashes", {})
+        except Exception:  # an older store without the tool: the rollback goes ahead without a certificate
+            return None
+        return None if result.is_error or not isinstance(result.data, dict) else result.data.get("records")
+
+    def _certify(self, report: RollbackReport, before: dict[str, dict[str, Any]] | None,
+                 after: dict[str, dict[str, Any]] | None) -> dict[str, Any] | None:
+        """Every record is hashed before and after the repair. A record that changed must be one the repair meant to
+        put back, or one another agent changed meanwhile through the gateway (it is in the signed log). Anything
+        else is an unexplained change, and the certificate says so."""
+        if before is None or after is None:
+            return None
+        planned = {s.resource for s in report.steps if s.resource}
+        meanwhile = {e.resource for e in self.journal.entries(kinds=[KIND_TOOL_CALL, KIND_UNDO], since_seq=(report.started_seq or 0) + 1)
+                     if e.resource and e.agent != GATEWAY_AGENT}
+        repaired, others, unexplained = [], [], []
+        for key in sorted(before.keys() | after.keys()):
+            b, a = before.get(key), after.get(key)
+            if (b or {}).get("sha256") == (a or {}).get("sha256"):
+                continue
+            names = {key, (a or b or {}).get("part_of")}
+            (repaired if names & planned else others if names & meanwhile else unexplained).append(key)
+        untouched = sorted(k for k in before.keys() & after.keys() if before[k]["sha256"] == after[k]["sha256"])
+        digest = hashlib.sha256(json.dumps([[k, before[k]["sha256"]] for k in untouched]).encode()).hexdigest()
+        return {"records_checked": len(before.keys() | after.keys()), "changed_by_this_repair": repaired,
+                "changed_by_other_agents_meanwhile": others, "unexplained_changes": unexplained,
+                "left_alone": len(untouched), "left_alone_sha256": digest,
+                "ok": not unexplained,
+                "says": (f"{len(repaired)} record(s) put back; the other {len(untouched)} record(s) hash the same before "
+                         f"and after" + (f"; {len(others)} changed by other agents meanwhile (in the signed log)" if others else "")
+                         + (f"; {len(unexplained)} UNEXPLAINED change(s)" if unexplained else ""))}
 
     async def _undo_one(
         self, e: Entry, undone: dict[int, int], dry_run: bool, simulated: dict[str, dict[str, Any] | None], bad: set[int],

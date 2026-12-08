@@ -110,6 +110,10 @@ effect = "read"
 resource = "table:*"
 items = { path = "tables", resource = "table:{item.table}" }
 
+[tools.record_hashes]
+effect = "read"
+resource = "table:*"
+
 [tools.table_fingerprint]
 effect = "read"
 resource = "table:{args.table}"

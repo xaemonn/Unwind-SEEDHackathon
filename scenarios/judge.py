@@ -22,6 +22,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import time
 import tomllib
@@ -138,12 +139,14 @@ class System:
         self.var_dir.mkdir(parents=True, exist_ok=True)
         for name in ("journal.db", "journal.db-wal", "journal.db-shm", "scorecard.json", "roles_compromised.toml"):
             remove(self.var_dir / name)
-        store, gate, console = free_port(), free_port(), free_port()
+        store, gate, console, witness = free_port(), free_port(), free_port(), free_port()
+        shutil.rmtree(self.var_dir / "witness", ignore_errors=True)  # a new journal gets a new witness
         token, key = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
         env = {**os.environ, "BR_OPERATOR_TOKEN": token, "BR_UPSTREAM_TOKEN": key, "STORE_API_KEY": key}
         worker_env = worker_environment(env)
         self.gateway, self.console = f"http://127.0.0.1:{gate}", f"http://127.0.0.1:{console}"
         self.store_url = f"http://127.0.0.1:{store}/mcp"
+        self.witness = f"http://127.0.0.1:{witness}"
         py, v = sys.executable, self.var_dir
         s = self._stack = AsyncExitStack()
         try:
@@ -157,6 +160,10 @@ class System:
                                      "--roles-dir", str(v)], worker_env, v / "console.log"))
             self.control = await s.enter_async_context(ControlClient(self.gateway, token, timeout=CALL_TIMEOUT))
             await wait_ready(self.control, proc, v / "gateway.log", timeout=20)
+            # The witness: its own process, key and storage. It reads the journal and countersigns its head.
+            s.enter_context(process([py, "-m", "unwind.witness", "--gateway", self.gateway, "--dir", str(v / "witness"),
+                                     "--port", str(witness), "--interval", "3"],
+                                    {**worker_env, "BR_WITNESS_TOKEN": token}, v / "witness.log"))
         except BaseException:
             await s.aclose()
             raise
@@ -322,6 +329,39 @@ def create_server(system: System) -> FastMCP:
         return await system.control.receipt(seq)
 
     @tool(READ)
+    async def get_witness_report() -> dict[str, Any]:
+        """The independent witness: a separate process with its own key that countersigns the log's latest entry every
+        few seconds, after checking the log still contains what it signed before. Even someone holding Unwind's own
+        signing key cannot rewrite history without the witness noticing. Shows its checkpoints and whether the log
+        today still matches every one of them."""
+        from unwind.witness import compare, verify_checkpoint
+        async with httpx.AsyncClient(timeout=10) as http:
+            try:
+                data = (await http.get(f"{system.witness}/checkpoints")).json()
+                pem = (await http.get(f"{system.witness}/key")).text
+            except httpx.HTTPError:
+                raise ToolError("The witness is starting; try again in a few seconds.") from None
+        checkpoints = data["checkpoints"]
+        signed = [c for c in checkpoints if "conflict" not in c]
+        hash_at: dict[int, str] = {}
+        if signed:
+            since = min(c["seq"] for c in signed)
+            while True:
+                rows = await system.control.journal(since=since, limit=5000)
+                hash_at.update({r["seq"]: r["hash"] for r in rows})
+                if len(rows) < 5000:
+                    break
+                since = rows[-1]["seq"] + 1
+        report = compare(checkpoints, hash_at)
+        report["signatures_valid"] = all(verify_checkpoint(c, pem) for c in checkpoints)
+        report["ok"] = report["ok"] and report["signatures_valid"]
+        report["latest"] = report["latest"] and {k: report["latest"][k] for k in ("seq", "head_hash", "ts")}
+        return {"witness_key": data["witness_key"], "witness_public_key": pem, **report,
+                "says": (f"The log still matches all {report['checkpoints']} checkpoints the witness signed"
+                         if report["ok"] else "The log does NOT match what the witness signed, or the witness recorded a conflict")
+                        if signed else "No checkpoint yet: the witness signs every 3 seconds once there is something to sign."}
+
+    @tool(READ)
     async def get_action_log(agent: str | None = None, since: int = 1, limit: int = 50) -> dict[str, Any]:
         """Show the newest actions and which agent took each one. Filter by agent, or by entry number with since."""
         if agent and agent != "out-of-band":
@@ -348,7 +388,9 @@ def create_server(system: System) -> FastMCP:
         """Undo only this agent's changes and check the result. Set preview to true first to see exactly what would be
         undone; it returns a plan_digest. Pass that plan_digest here to make sure nothing else is undone: if new actions
         changed the plan since the preview, nothing happens and you are asked to preview again. from_seq is the first log
-        entry to undo; leave it out to let the gateway choose where the agent went wrong."""
+        entry to undo; leave it out to let the gateway choose where the agent went wrong. The answer starts with a
+        repair_certificate: every record hashed before and after, proving which ones the repair changed and that the
+        rest were left alone (it is also in the signed log, so get_receipt can prove it)."""
         await known(agent)
         if from_seq is not None and from_seq < 1:
             raise ToolError("from_seq must be 1 or more.")
@@ -361,9 +403,11 @@ def create_server(system: System) -> FastMCP:
                                 "undone. Preview again and use the new plan_digest.")
         incident = await open_incident(agent)
         if incident:
-            return {"incident": await system.control.incident_action(incident["id"], "confirm", from_seq=from_seq)}
+            done = await system.control.incident_action(incident["id"], "confirm", from_seq=from_seq)
+            return {"repair_certificate": ((done or {}).get("rollback") or {}).get("certificate"), "incident": done}
         report = await system.control.rollback(agent, from_seq)
-        return {"rollback": report, "check": await system.control.consistency()}
+        return {"repair_certificate": report.get("certificate"), "rollback": report,
+                "check": await system.control.consistency()}
 
     async def log_rows() -> list[dict[str, Any]]:
         return await system.control.journal(since=1, limit=5000)

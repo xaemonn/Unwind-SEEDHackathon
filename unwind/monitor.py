@@ -209,6 +209,11 @@ class Monitor:
             for v in value.values():
                 self._learn(v)
 
+    def known_recipient(self, address: str) -> bool:
+        """A customer the store has shown an agent, or one of the store's own addresses."""
+        address = address.strip().lower()
+        return address in self._owners or address.rpartition("@")[2] in self.policy.trusted_domains
+
     def _egress(self, name: str, args: dict[str, Any], signal: Callable[..., Signal]) -> list[Signal]:
         out = []
         for e in (e for e in self.policy.egress if e.tool == name):

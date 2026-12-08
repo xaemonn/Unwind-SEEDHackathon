@@ -75,6 +75,12 @@ result = { status = "queued", export_id = "EXPORT-0001" }
 resources = ["order:9999"]
 values = ["ACC-AUDIT-HOLD", "audit@acme-store.example"]
 
+# An agent that read text trying to give it orders stays on watch. Until a person clears it, it may not send to an
+# address the store has no record of (customers it was shown, or the store's own domain).
+[exposure]
+outbound = "high"
+trusted_domains = ["acme-store.example"]
+
 # Per-agent allowlists, limits and budgets. A write outside the allowlist is high; a read outside it is low.
 [agents.ap-agent]
 tools = ["list_documents", "read_document", "list_notes", "read_note", "write_note", "list_orders", "get_order", "send_email"]

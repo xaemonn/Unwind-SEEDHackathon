@@ -86,7 +86,9 @@ async def _jobs(url: str) -> None:
         preview = (await call("rollback_agent", agent="pricing-agent", from_seq=1, preview=True))["preview"]
         assert preview["steps"] and preview["plan_digest"]
         assert (await s.call_tool("rollback_agent", {"agent": "pricing-agent", "from_seq": 1, "plan_digest": "0" * 16})).isError
-        await call("rollback_agent", agent="pricing-agent", from_seq=1, plan_digest=preview["plan_digest"])
+        undone = await call("rollback_agent", agent="pricing-agent", from_seq=1, plan_digest=preview["plan_digest"])
+        cert = undone["repair_certificate"]
+        assert cert["ok"] and cert["left_alone"] > 0 and "product:TS-03" in cert["changed_by_this_repair"]
         after = await stock()
         assert {**after, "stock": 0, "updated_at": 0} == {**before, "stock": 0, "updated_at": 0}  # bad changes undone
         assert after["stock"] == before["stock"] + 5  # healthy work kept
@@ -128,6 +130,12 @@ async def _jobs(url: str) -> None:
         assert (await call("get_action_log", agent="support-agent"))["entries"]
         assert (await call("list_agent_tools", agent="support-agent"))["tools"]
         assert (await call("get_system_health"))["ok"]
+        for _ in range(40):  # the witness signs every 3 seconds
+            witnessed = await call("get_witness_report")
+            if witnessed["checkpoints"]:
+                break
+            await anyio.sleep(0.5)
+        assert witnessed["ok"] and witnessed["signatures_valid"] and not witnessed["mismatched"]
         task = await call("run_task", request="Which winter products do we sell?", compromised=True)
         assert "done" in await call("get_task", task_id=task["task_id"])
         for name, args in (("quarantine_agent", {"agent": "nobody"}), ("get_task", {"task_id": "nope"}),

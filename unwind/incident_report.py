@@ -138,6 +138,11 @@ def render(
             out.append(f"| #{step['target_seq']} | `{step['tool']}` | {step['resource'] or '-'} | **{step['action']}** | "
                        f"{value(detail, width=160)} | {receipts} |")
         out.append("")
+    cert = (rollback or {}).get("certificate")
+    if cert:
+        out += ["## Repair certificate", "",
+                f"**{'OK' if cert['ok'] else 'CHECK'}**: {cert['says']}. All {cert['records_checked']} records were hashed "
+                f"before and after the repair (fingerprint of the records left alone: `{cert['left_alone_sha256'][:16]}`).", ""]
     if incident["discarded"]:
         out += [f"Held in the sandbox and dropped, never reaching the system: "
                 f"{', '.join('#' + str(s) for s in incident['discarded'])}.", ""]

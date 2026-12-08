@@ -47,6 +47,7 @@ OWASP_DETECTORS = {
     "honeypot": ("ASI02", "LLM03:2026"),
     "tripwire": ("ASI02", "LLM03:2026"),
     "canary": ("ASI02", "LLM02:2026"),
+    "exposure": ("ASI01", "LLM02:2026"),
     "operator": ("ASI10", "LLM06:2026"),
     "budget": ("ASI02", "LLM06:2026"),
     "irreversible": ("ASI02", "LLM06:2026"),

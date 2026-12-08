@@ -179,6 +179,8 @@ class Policy:
     rules: tuple[Rule, ...] = ()
     egress: tuple[Egress, ...] = ()
     ai_review: ReviewSettings | None = None  # the AI second opinion; None = off
+    exposed_outbound: Severity | None = None  # an exposed agent sending to an address the store has no record of
+    trusted_domains: frozenset[str] = frozenset()  # the store's own addresses: always known
     irreversible_per_hour: int | None = None  # per agent: calls whose effect cannot be undone (email, unknown tools)
     drift: tuple[Drift, ...] = ()
     duplicates: tuple[Duplicate, ...] = ()
@@ -311,6 +313,9 @@ class Policy:
             rules=tuple(rules),
             egress=egress,
             ai_review=_ai_review(data.get("ai_review")),
+            exposed_outbound=(Severity.parse(data["exposure"].get("outbound", "high"), "exposure.outbound")
+                              if "exposure" in data else None),
+            trusted_domains=frozenset(str(d).lower().lstrip("@") for d in data.get("exposure", {}).get("trusted_domains", [])),
             irreversible_per_hour=_positive_or_none(data.get("irreversible", {}).get("per_hour"), "irreversible.per_hour"),
             drift=drift,
             duplicates=duplicates,

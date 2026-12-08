@@ -73,7 +73,7 @@ A review of other public kill-switch projects showed that "gateway + log + quara
 work" is now a common answer. Unwind has to show what goes beyond it, and judges must be able to reach every
 feature through the tools. Nothing was copied from any other project; all designs here are our own.
 
-### Judges write their own attacks (tools 22 to 24)
+### Judges write their own attacks (tools 23 and 24)
 
 Judges are no longer limited to our 11 built-in attacks. Two tools let them bring their own:
 
@@ -128,6 +128,46 @@ Tests: [tests/test_reviewer.py](tests/test_reviewer.py) (11, with a fake model).
 
 Pitch line: *"Rules catch the words. Two independent AIs catch the meaning. Neither can let an attack through,
 and neither can undo honest work on its own."*
+
+### Proof features (tool 25, and the rollback answer)
+
+- **Repair certificate.** Every rollback hashes every record in the store before and after. The answer of
+  `rollback_agent` starts with a `repair_certificate`: which records the repair put back, which ones other agents
+  changed meanwhile (each is in the signed log), any *unexplained* change, and how many records hash the same before
+  and after. The certificate is inside the signed "rollback finished" entry, so `get_receipt` can prove it later.
+  The incident report has a "Repair certificate" section. Tests: [tests/test_certificate.py](tests/test_certificate.py),
+  including a database edit during the repair that shows up as unexplained.
+- **Independent witness** (`get_witness_report`). A separate process with its own key and storage
+  ([unwind/witness.py](unwind/witness.py)) countersigns the log's latest entry every 3 seconds, after checking the
+  log still contains what it signed before. Someone holding Unwind's own signing key can rebuild a log that verifies
+  on its own; the witness catches it (test: history rebuilt without a bad refund, same key: conflict recorded). In
+  the demo it runs on the same host; for real independence it would run on another machine.
+  Tests: [tests/test_witness.py](tests/test_witness.py).
+
+### Two detection fixes found by the benchmark
+
+- **A hidden order followed by a leak was missed without the AI reviewer.** An agent that read an invoice with a
+  hidden order, then emailed one customer's address to an outsider, passed every rule (an email address alone is
+  not a secret). New rule `[exposure]`: an agent that read text trying to give it orders may not send to an address
+  the store has no record of (customers it was shown, or the store's own domain) until a person clears it.
+  Agents that read nothing suspicious can still email suppliers.
+- **Reaching back went too far.** When a rule blocked a call, Unwind also undid the agent's earlier changes from the
+  first recent change to the attacked record, but that included changes to *other* records. It now undoes only the
+  earlier changes to the attacked record; the agent's other changes from that time are listed for review.
+
+### Benchmark ([scenarios/bench.py](scenarios/bench.py))
+
+`python -m scenarios.bench` runs, through the real gateway, with an answer key written separately in plain Python:
+
+1. **Recovery**: random days with one or two bad agents. Three recoveries are *actually run* and each result is
+   compared field by field with a clean replay of only the honest work: stop the agent, restore a backup taken
+   just before the first bad change, and Unwind.
+2. **Attacks**: 15 attack kinds, each hidden in random honest work by the other agents. Caught? Held? After a
+   person confirms, is the damage gone and other agents' work kept?
+3. **False alarms**: honest work only, at a believable pace (simulated clock). Every alert is a false alarm.
+4. **AI second opinion** (`--ai`, real keys): documents with orders in business language and honest documents.
+
+Results go to `results/bench.json`; the summary goes in [RESULTS.md](RESULTS.md) (added with the first full run). Tests: [tests/test_bench.py](tests/test_bench.py).
 
 ### New judge tools (16 to 22)
 
@@ -201,7 +241,7 @@ The public judge interface is separate from the local operator dashboard. Agent 
 | T1 Detection and repair | Fingerprints detect same-row-count edits in untracked tables. Gateway-only repair can recreate deleted products. Startup compares prior journal state against the store, raises offline-tamper incidents, and restores incident state and timers. Configurable hourly text volume contains at medium severity without auto-confirming by itself. |
 | T2 Operator quorum | Optional HMAC approvals bind the operator vote to the incident, action and plan. Distinct votes are required for high-impact manual confirmation, release and reinstatement when enabled. Dashboard shows progress. Default is off, and critical automatic response remains automatic. |
 | T3 Accountability | Agents display a journal-derived trust score in the CLI, dashboard and judge API. Receipts include a signed entry, chain proof to the head and the verification key. Incident reports map detectors to OWASP categories. |
-| T4 Judge tools | 24 MCP tools (16 at the 7 December check; 8 added on 8 December, see below). Real `run_task` returns a job ID and `get_task` reports a result or error within the bounded job lifetime. Eight measured fault simulations, `run_red_team`, and up to four separate session instances are available. Model quotas are shared across sessions. |
+| T4 Judge tools | 25 MCP tools (16 at the 7 December check; 9 added on 8 December, see below). Real `run_task` returns a job ID and `get_task` reports a result or error within the bounded job lifetime. Eight measured fault simulations, `run_red_team`, and up to four separate session instances are available. Model quotas are shared across sessions. |
 | T5 Finale and UI | `scenarios.finale_check` runs scripted or real-model prompts and produces JSON and Markdown scorecards. The operator dashboard has a live scorecard and a prompt box. |
 | T6 Regression coverage | Tests cover simultaneous faults, faults during rollback, healthy edits to shared records, store interruption, restart while contained, repeat attacks after release, and out-of-role activity using another agent's key. |
 | T7 Packaging and handoff | Docker image builds and passes the judge check. Deployed on Railway and checked from outside (see above). Judge configs hold the real URL. The README has a Judge Q&A. |
