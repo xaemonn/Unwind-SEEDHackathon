@@ -4,14 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Unwind</title>
+<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
 <link href="https://fonts.googleapis.com/css2?family=Anton&amp;family=Inter+Tight:ital,wght@0,400..700;1,500&amp;display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/theme.css?v=6">
-<link rel="stylesheet" href="/static/ops.css?v=6">
+<link rel="stylesheet" href="/static/theme.css?v=7">
+<link rel="stylesheet" href="/static/ops.css?v=7">
 </head>
 <body>
-<script src="/static/loader.js?v=6"></script>
+<script src="/static/loader.js?v=7"></script>
 <div id="login" hidden>
-  <h1 style="margin-top:0">Unwind</h1>
+  <h1 style="margin-top:0"><svg class="logo" viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><g id="lgL"><path d="M50 50C38 44 34 30 42 20A14 14 0 1 1 68 36C63 42 56 41 50 50"/></g><use href="#lgL" transform="rotate(90 50 50)"/><use href="#lgL" transform="rotate(180 50 50)"/><use href="#lgL" transform="rotate(270 50 50)"/></svg>Unwind</h1>
   <p class="muted">Operator token (BR_OPERATOR_TOKEN). Kept in this browser tab only.</p>
   <input id="token" type="password" autocomplete="off" placeholder="operator token">
   <button class="ok" onclick="saveToken()">Open dashboard</button>
@@ -20,7 +21,7 @@
 
 <div id="app" hidden>
   <header>
-    <div><a class="homelink" href="/">&larr; home</a><h1><a href="/" style="color:inherit">unwind<span class="dot">.</span></a></h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
+    <div><a class="homelink" href="/">&larr; home</a><h1><a href="/" style="color:inherit"><svg class="logo" viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><g id="lgH"><path d="M50 50C38 44 34 30 42 20A14 14 0 1 1 68 36C63 42 56 41 50 50"/></g><use href="#lgH" transform="rotate(90 50 50)"/><use href="#lgH" transform="rotate(180 50 50)"/><use href="#lgH" transform="rotate(270 50 50)"/></svg>unwind<span class="dot">.</span></a></h1><div class="sub">gateway in front of the agent network: receipts, containment, selective rollback</div></div>
     <div class="spacer"></div>
     <a class="stat" href="http://127.0.0.1:8702/" target="_blank" >agent console &#8599;</a>
     <div class="stat">journal <b id="head">-</b></div>

@@ -1,7 +1,7 @@
 body{background:var(--paper);font-size:15px}
 #app>header,body>header{background:var(--ink);color:var(--paper);display:flex;flex-wrap:wrap;gap:14px 26px;align-items:center;padding:18px max(2.2vw,16px)}
 header h1{font-size:34px;margin:4px 0}header a{color:inherit;text-decoration:none}header .sub,.homelink,.stat{color:var(--blue);font-size:14px}.homelink:hover{text-decoration:underline}
-header .stat b{color:var(--paper)}header .s-pass{color:#cfc79b!important}header .s-fail{color:#e79a70!important}header h1 .dot{color:#bc6f45}.spacer{flex:1}
+header .stat b{color:var(--paper)}header .s-pass{color:#cfc79b!important}header .s-fail{color:#e79a70!important}header h1 .dot{color:#bc6f45}.spacer{flex:1}svg.logo{width:.9em;height:.9em;vertical-align:-.08em;margin-right:.18em;flex:none}
 #app>main{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr);gap:20px;padding:20px max(2.2vw,16px) 90px}
 main>div,main>section{min-width:0}#app section{background:var(--panel);border:1px solid var(--line);padding:20px;min-width:0;overflow-x:auto}
 section.loom{grid-column:1/-1;background:var(--ink)!important;color:var(--paper);border:0!important;border-top:1px solid #fff0ca33!important;margin:-20px calc(-1*max(2.2vw,16px)) 0;padding:24px max(2.2vw,16px) 30px!important;transition:background .6s}.loom.alarm{background:var(--red)!important;color:var(--ink)}
