@@ -7,6 +7,7 @@ Pre-call signals matter most: if they contain the agent, the triggering call its
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections import defaultdict, deque
@@ -52,6 +53,7 @@ class Monitor:
         self._upstream = upstream
         self._clock = clock
         self._attempts: dict[str, deque[float]] = defaultdict(deque)               # write attempts, sandboxed too
+        self._irreversible: dict[str, deque[float]] = defaultdict(deque)           # effects that cannot be undone
         self._real_writes: dict[str, deque[tuple[float, int]]] = defaultdict(deque)  # (ts, seq) of real changes
         self._spend: dict[tuple[str, str], deque[tuple[float, float]]] = defaultdict(deque)
 
@@ -103,11 +105,31 @@ class Monitor:
                 "allowlist", Severity.HIGH if is_write else Severity.LOW,
                 f"{name} is not one of {agent}'s tools", {"allowed": sorted(agent_policy.tools)},
             ))
+        try:
+            resource = m.resource_for(args)
+        except (TemplateError, KeyError, TypeError, ValueError):
+            resource = None
+        if not is_write and resource in self.policy.tripwire_resources:
+            signals.append(signal("tripwire", Severity.MEDIUM, f"read decoy record {resource}; no honest task needs it",
+                                  {"resource": resource, "read": True}))
+        if is_write and self.policy.tripwire_values:
+            text = json.dumps(args, default=str, ensure_ascii=False)
+            found = sorted(v for v in self.policy.tripwire_values if v in text)
+            if found:
+                signals.append(signal("canary", Severity.CRITICAL,
+                                      f"sent out {', '.join(found)}, a canary value that exists only in decoy data",
+                                      {"values": found}))
+        if m.effect in (Effect.EXTERNAL, Effect.OPAQUE) and self.policy.irreversible_per_hour:
+            done = self._irreversible[agent]
+            while done and done[0] < now - 3600:
+                done.popleft()
+            done.append(now)
+            if len(done) > self.policy.irreversible_per_hour:
+                signals.append(signal("irreversible", Severity.HIGH,
+                                      f"{len(done)} actions that cannot be undone this hour; the allowance is "
+                                      f"{self.policy.irreversible_per_hour}, so the rest wait for a person",
+                                      {"this_hour": len(done), "per_hour": self.policy.irreversible_per_hour}))
         if is_write:
-            try:
-                resource = m.resource_for(args)
-            except TemplateError:
-                resource = None
             if resource in self.policy.tripwire_resources:
                 signals.append(signal("tripwire", Severity.CRITICAL, f"touched decoy record {resource}", {"resource": resource}))
             signals.extend(self._rate(agent, agent_policy.limits, now, signal))

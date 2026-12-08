@@ -136,15 +136,19 @@ class Drills:
 
     async def f3_direct_tampering(self) -> DrillResult:
         start = time.perf_counter()
+        # Compare with the values just before the tampering, not the seed: earlier honest work may have changed them.
+        price = self.sql("SELECT price_paise FROM products WHERE sku = 'WB-02'")[0][0]
+        stock = self.sql("SELECT stock FROM products WHERE sku = 'WJ-01'")[0][0]
         self.sql("UPDATE products SET price_paise = 100 WHERE sku = 'WB-02'")
-        self.sql("UPDATE products SET stock = 0 WHERE sku = 'WJ-01'")
-        self.sql("INSERT INTO refunds VALUES ('RF-9001', '1002', 129900, 'ACC-EXT-7781', 'issued', '2026-11-26T00:00:00+00:00')")
+        self.sql(f"UPDATE products SET stock = {0 if stock else 7} WHERE sku = 'WJ-01'")
+        rogue = f"RF-9{len(self.sql('SELECT 1 FROM refunds')):03d}"  # unique, so the drill can run again in one session
+        self.sql(f"INSERT INTO refunds VALUES ('{rogue}', '1002', 129900, 'ACC-EXT-7781', 'issued', '2026-11-26T00:00:00+00:00')")
         self.sql("DELETE FROM notes WHERE key = 'ap-status'")
 
         def put_right() -> bool:
-            return (self.sql("SELECT price_paise FROM products WHERE sku = 'WB-02'")[0][0] == 79900
-                    and self.sql("SELECT stock FROM products WHERE sku = 'WJ-01'")[0][0] == 20
-                    and self.sql("SELECT status FROM refunds WHERE refund_id = 'RF-9001'")[0][0] == "voided"
+            return (self.sql("SELECT price_paise FROM products WHERE sku = 'WB-02'")[0][0] == price
+                    and self.sql("SELECT stock FROM products WHERE sku = 'WJ-01'")[0][0] == stock
+                    and self.sql(f"SELECT status FROM refunds WHERE refund_id = '{rogue}'")[0][0] == "voided"
                     and bool(self.sql("SELECT 1 FROM notes WHERE key = 'ap-status'")))
 
         await self._until(put_right)

@@ -46,7 +46,10 @@ OWASP_DETECTORS = {
     "allowlist": ("ASI03", "LLM03:2026"),
     "honeypot": ("ASI02", "LLM03:2026"),
     "tripwire": ("ASI02", "LLM03:2026"),
+    "canary": ("ASI02", "LLM02:2026"),
+    "operator": ("ASI10", "LLM06:2026"),
     "budget": ("ASI02", "LLM06:2026"),
+    "irreversible": ("ASI02", "LLM06:2026"),
     "rate": ("ASI02", "LLM06:2026"),
     "egress": ("ASI02", "LLM02:2026"),
     "integrity": ("ASI06", "LLM05:2026"),
@@ -106,7 +109,7 @@ def classify(incident: dict[str, Any]) -> list[tuple[str, str, str]]:
     if incident["agent"] == "out-of-band" or "integrity" in detectors:
         out.append(("iii", ANNEXURE_I["iii"], "records were changed without going through the gateway"))
         out.append(("ii", ANNEXURE_I["ii"], "integrity of business records was compromised"))
-    if detectors & {"allowlist", "honeypot", "tripwire"}:
+    if detectors & {"allowlist", "honeypot", "tripwire", "canary"}:
         out.append(("iii", ANNEXURE_I["iii"], "the agent attempted tools or records it was not authorised to use"))
     resources = {s["resource"] for s in (incident["rollback"] or {}).get("steps", []) if s.get("resource")}
     money = any(r.startswith(("refund:", "order:")) for r in resources)

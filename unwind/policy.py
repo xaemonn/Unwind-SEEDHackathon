@@ -10,6 +10,8 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
+from unwind.reviewer import ReviewSettings
+
 from unwind.manifest import CallTemplate
 
 
@@ -172,9 +174,12 @@ class Policy:
     injection_patterns: tuple[re.Pattern[str], ...] = ()
     honeypots: Mapping[str, Honeypot] = field(default_factory=dict)
     tripwire_resources: frozenset[str] = frozenset()
+    tripwire_values: frozenset[str] = frozenset()  # canary strings: seen in an outgoing call, they prove a leak
     agents: Mapping[str, AgentPolicy] = field(default_factory=dict)
     rules: tuple[Rule, ...] = ()
     egress: tuple[Egress, ...] = ()
+    ai_review: ReviewSettings | None = None  # the AI second opinion; None = off
+    irreversible_per_hour: int | None = None  # per agent: calls whose effect cannot be undone (email, unknown tools)
     drift: tuple[Drift, ...] = ()
     duplicates: tuple[Duplicate, ...] = ()
     delays: Mapping[str, Delay] = field(default_factory=dict)
@@ -301,9 +306,12 @@ class Policy:
             injection_patterns=tuple(patterns),
             honeypots=honeypots,
             tripwire_resources=frozenset(data.get("tripwires", {}).get("resources", [])),
+            tripwire_values=frozenset(v for v in data.get("tripwires", {}).get("values", []) if isinstance(v, str) and len(v) >= 6),
             agents=agents,
             rules=tuple(rules),
             egress=egress,
+            ai_review=_ai_review(data.get("ai_review")),
+            irreversible_per_hour=_positive_or_none(data.get("irreversible", {}).get("per_hour"), "irreversible.per_hour"),
             drift=drift,
             duplicates=duplicates,
             delays=delays,
@@ -320,3 +328,26 @@ def _limits(raw: Mapping[str, Any], base: Limits, where: str) -> Limits:
         )
     except (TypeError, ValueError):
         raise PolicyError(f"{where}: limits must be integers") from None
+
+
+def _positive_or_none(value: Any, name: str) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise PolicyError(f"{name} must be a positive integer")
+    return value
+
+
+def _ai_review(raw: Any) -> ReviewSettings | None:
+    if not isinstance(raw, dict) or not raw.get("enabled", False):
+        return None
+    try:
+        routes = tuple(str(r) for r in raw.get("routes", ["review-a", "review-b"]))
+        settings = ReviewSettings(routes=routes, min_confidence=float(raw.get("min_confidence", 0.7)),
+                                  per_hour=int(raw.get("per_hour", 60)), timeout_seconds=float(raw.get("timeout_seconds", 12)),
+                                  lookback_seconds=float(raw.get("lookback_seconds", 600)))
+    except (TypeError, ValueError):
+        raise PolicyError("ai_review settings must be numbers and a list of model routes") from None
+    if not routes or settings.per_hour <= 0 or not 0 < settings.min_confidence <= 1:
+        raise PolicyError("ai_review needs at least one route, per_hour above 0 and min_confidence in (0, 1]")
+    return settings

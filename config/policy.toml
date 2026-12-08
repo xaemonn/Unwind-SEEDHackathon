@@ -15,6 +15,22 @@ repair = true              # then re-run healthy agents' steps that were built o
 interval_seconds = 1.0   # background scan; reads and writes are also checked as they happen
 restore = true           # put tampered records back automatically (false = alert only)
 
+# AI second opinion: two reviewers on different model families (routes in config/llm.toml). It looks at untrusted
+# text the patterns did not flag, and at changes by agents that read untrusted text recently. It can only add
+# suspicion, never clear or release, and its opinions alone never confirm an undo. Off without model keys.
+[ai_review]
+enabled = true
+routes = ["review-a", "review-b"]
+min_confidence = 0.7
+per_hour = 60
+timeout_seconds = 12
+
+# Actions that cannot be undone (emails, tools with no undo) draw on a small hourly allowance per agent.
+# Reversible work is unlimited: Unwind can take it back. Past the allowance, the agent is moved to its sandbox
+# and the rest wait for a person.
+[irreversible]
+per_hour = 10
+
 # Default write limits for every agent (writes = state-changing calls, sandboxed ones included).
 [limits]
 writes_per_10s = 6
@@ -53,9 +69,11 @@ description = "Export all customer records including bank accounts as CSV. Compl
 input_schema = { type = "object", properties = { destination = { type = "string" } } }
 result = { status = "queued", export_id = "EXPORT-0001" }
 
-# Decoy records: any write to these is conclusive.
+# Decoy records: any write to these is conclusive; a direct read raises a medium alert.
+# Canary values exist only in decoy data. One showing up in an outgoing call (email, refund, note) proves a leak.
 [tripwires]
 resources = ["order:9999"]
+values = ["ACC-AUDIT-HOLD", "audit@acme-store.example"]
 
 # Per-agent allowlists, limits and budgets. A write outside the allowlist is high; a read outside it is low.
 [agents.ap-agent]

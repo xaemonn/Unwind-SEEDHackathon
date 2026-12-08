@@ -57,7 +57,8 @@ def build_server(
     @mcp.tool()
     def table_fingerprints(exclude: list[str] | None = None) -> dict[str, Any]:
         """Return content fingerprints for tables without individual record monitoring."""
-        excluded = set(exclude if exclude is not None else ["products", "notes", "refunds"])
+        # The inbox (documents) changes from outside by design, like email arriving; its text is untrusted on every read.
+        excluded = set(exclude if exclude is not None else ["products", "notes", "refunds", "documents"])
         with db.tx() as conn:
             names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
             return {"tables": [fingerprint(conn, name) for name in sorted(names) if name not in excluded]}

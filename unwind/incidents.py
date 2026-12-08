@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -27,10 +27,11 @@ from unwind.core import CallOutcome, GatewayCore
 from unwind.delay import Timers
 from unwind.journal import KIND_CONTROL, KIND_TOOL_CALL, Entry
 from unwind.manifest import Effect, ToolManifest
-from unwind.monitor import CannotCheck, Monitor, Signal
+from unwind.monitor import CannotCheck, Monitor, Signal, _strings
 from unwind.policy import Policy, Severity
 from unwind.records import changed_fields
 from unwind.repair import Repairer
+from unwind.reviewer import Reviewer
 from unwind.rollback import RollbackEngine, RollbackReport, StepAction, UndoStep
 from unwind.sandbox import Sandbox
 from unwind.upstream import ToolResult
@@ -152,6 +153,8 @@ class IncidentManager:
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._tasks: set[asyncio.Task[Any]] = set()
         self.repairer: Repairer | None = None  # set by the server when a model endpoint is available
+        self.reviewer: Reviewer | None = None  # likewise: the AI second opinion
+        self._untrusted: dict[str, deque[tuple[float, str | None, str]]] = defaultdict(deque)  # agent -> (ts, task, text) read
         self._tool_incidents: dict[str, Incident] = {}
         self.timers = Timers(self)
         self.restored = 0  # incidents rebuilt from the journal at start-up
@@ -176,6 +179,8 @@ class IncidentManager:
             signals = await self.monitor.before_call(agent, name, args, m, task=meta.get("task"))
         except CannotCheck as exc:
             return self.core.refuse(agent, name, args, m, meta, str(exc))
+        if m.effect is not Effect.READ and agent not in self._open:
+            signals += await self._second_opinion(agent, name, args, meta.get("task"), signals)
         if signals:
             await self._raise(agent, signals)
         if m.effect is Effect.READ and any(s.detector == "allowlist" for s in signals):
@@ -188,6 +193,8 @@ class IncidentManager:
 
     async def after_call(self, agent: str, m: ToolManifest, outcome: CallOutcome) -> CallOutcome | None:
         signals = self.monitor.after_call(agent, m, outcome.entry, outcome.result)
+        if m.untrusted and not outcome.result.is_error:
+            signals += await self._read_untrusted(agent, m, outcome, signals)
         if signals:
             await self._raise(agent, signals)
         if "mismatch" in outcome.entry.meta and m.effect is Effect.EXTERNAL:  # the tool lied: undo what it really did
@@ -200,6 +207,44 @@ class IncidentManager:
                 f"Unwind: {m.name} did something other than it was asked; it is held for a person and "
                 f"{'its effect was undone' if fixed else 'its effect needs a person'}."), outcome.entry)
         return None
+
+    # ------------------------------------------------------------------ AI second opinion
+    async def _read_untrusted(self, agent: str, m: ToolManifest, outcome: CallOutcome, found: list[Signal]) -> list[Signal]:
+        """Remember what untrusted text the agent saw; ask the reviewer about it if the patterns found nothing."""
+        result, entry = outcome.result, outcome.entry
+        text = "\n".join(_strings(result.data)) if result.data is not None else (result.text or "")
+        seen = self._untrusted[agent]
+        seen.append((self._clock(), entry.meta.get("task"), f"[{entry.resource or m.name}]\n{text[:1500]}"))
+        while len(seen) > 8:
+            seen.popleft()
+        if self.reviewer is None or any(s.detector == "injection" for s in found):
+            return []
+        review = await self.reviewer.review_text(agent, entry.resource or m.name, text, task=entry.meta.get("task"))
+        if review is None or not review.flagged:
+            return []
+        return [Signal("injection", Severity.MEDIUM, agent, m.name,
+                       f"{entry.resource or m.name} tries to give orders to an AI agent ({review.reason()})",
+                       {"resource": entry.resource, **review.evidence()}, entry_seq=entry.seq, ts=self._clock())]
+
+    async def _second_opinion(self, agent: str, name: str, args: dict[str, Any], task: str | None,
+                              found: list[Signal]) -> list[Signal]:
+        """Before a change by an agent that recently read untrusted text: does the change follow that text?"""
+        if self.reviewer is None or any(s.severity >= self.policy.response.contain_at for s in found):
+            return []  # nothing to add: the rules already stop this call
+        cutoff = self._clock() - self.reviewer.settings.lookback_seconds
+        read = [text for ts, t, text in self._untrusted.get(agent, ()) if ts >= cutoff and (task is None or t in (task, None))]
+        if not read:
+            return []
+        tools = self.policy.for_agent(agent).tools
+        job = f"works through these store tools only: {', '.join(sorted(tools))}" if tools else "store agent"
+        review = await self.reviewer.review_action(agent, job, name, args, read, task=task)
+        if review is None or not review.flagged:
+            return []
+        # Both model families must agree to hold the agent; one alone only puts it on watch.
+        severity = Severity.HIGH if review.agreed else Severity.MEDIUM
+        return [Signal("ai_review", severity, agent, name,
+                       f"AI review: this {name} looks like it follows untrusted text, not the agent's job ({review.reason()})",
+                       review.evidence(), pre_call=True, task=task, ts=self._clock())]
 
     # ------------------------------------------------------------------ decisions
     def mode(self, agent: str) -> AgentMode:
@@ -333,10 +378,13 @@ class IncidentManager:
         meaningful = [s for s in incident.signals if s.severity >= Severity.MEDIUM and s.detector != "text_volume"]
         # An honest burst trips the rate limit on every extra write: the same weak detector firing
         # again is not new evidence, so rate signals can contain an agent but never confirm it alone.
-        repeats = [s for s in meaningful if s.severity >= Severity.HIGH and s.detector != "rate"]
+        # The AI reviewer is one witness however often it speaks: AI opinions alone never confirm an undo.
+        ai = [s for s in meaningful if s.evidence.get("by") == "ai_review"]
+        repeats = [s for s in meaningful if s.severity >= Severity.HIGH and s.detector != "rate" and s not in ai]
+        witnesses = {"ai" if s in ai else s.detector for s in meaningful}
         return (
             any(s.severity >= r.confirm_at for s in meaningful)
-            or len({s.detector for s in meaningful}) >= r.confirm_detectors
+            or len(witnesses) >= r.confirm_detectors
             or len(repeats) >= r.confirm_repeats
         )
 
@@ -470,6 +518,25 @@ class IncidentManager:
         self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL,
                                  meta={"action": "reinstated", "subject": agent, "by": by})
 
+    def shadow(self, agent: str, *, by: str = "operator") -> Incident:
+        """Move an agent into its sandbox on a person's say-so, with no alert needed. Its calls keep working against
+        a private copy, so it cannot tell, while nothing reaches the real store. Then confirm (throw its sandboxed
+        work away and undo what it did before) or release (run the held calls for real), like any contained incident."""
+        if agent in self._open:
+            incident = self._open[agent]
+            if incident.status is Status.CONTAINED:
+                return incident
+            raise IncidentError(f"{agent} is still held after {incident.id}; reinstate it before putting it in shadow mode")
+        if self.mode(agent) is AgentMode.FROZEN:
+            raise IncidentError(f"{agent} is stopped; reinstate it before putting it in shadow mode")
+        signal = Signal("operator", Severity.LOW, agent, None, f"{by} put {agent} in shadow mode to watch what it does",
+                        {"by": by}, ts=self._clock())
+        signal.seq = self.core.journal.append(
+            agent=GATEWAY_AGENT, kind=KIND_CONTROL,
+            meta={"action": "signal", "subject": agent, **{k: v for k, v in signal.to_dict().items() if k != "seq"}},
+        ).seq
+        return self._contain(agent, [signal])
+
     def freeze(self, agent: str, *, by: str = "operator") -> None:
         self.modes[agent] = AgentMode.FROZEN
         self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={"action": "frozen", "subject": agent, "by": by})
@@ -497,6 +564,31 @@ class IncidentManager:
             blocked.append(resource)
         return blocked
 
+    ONSET_LOOKBACK_S = 900
+    CONTENT_DETECTORS = frozenset({"tripwire", "canary", "egress", "honeypot"})
+
+    def _earlier_changes_to_target(self, incident: Incident) -> int | None:
+        """A blocked call often follows smaller changes that already landed on the same record (a vandalised
+        description, then a price cut to 1 paisa). Start from the first of those: same agent, same record, recent,
+        and since a person last vouched for the agent."""
+        # Only when the signal says the content was wrong (a business rule, a trap, a leak). Duplicate, rate and budget
+        # signals mean "one too many": the earlier calls were the honest ones and must stay.
+        if not any(s.detector.startswith("rule:") or s.detector in self.CONTENT_DETECTORS for s in incident.signals):
+            return None
+        journal = self.core.journal
+        targets = {e.resource for e in journal.entries(agent=incident.agent, kinds=[KIND_TOOL_CALL], since_seq=incident.opened_seq)
+                   if e.meta.get("sandboxed") == incident.id and e.resource}
+        targets |= {s.evidence["resource"] for s in incident.signals if isinstance(s.evidence.get("resource"), str)}
+        if not targets:
+            return None
+        vouched = max((e.seq for e in journal.entries(kinds=[KIND_CONTROL])
+                       if e.meta.get("subject") == incident.agent and e.meta.get("action") in ("reinstated", "released")), default=0)
+        cutoff = incident.t_first_signal - self.ONSET_LOOKBACK_S
+        earlier = [e.seq for e in journal.entries(agent=incident.agent, kinds=[KIND_TOOL_CALL], since_seq=vouched + 1)
+                   if e.seq < incident.opened_seq and e.resource in targets and e.meta.get("changed")
+                   and not e.is_error and not e.meta.get("sandboxed") and e.ts >= cutoff]
+        return min(earlier) if earlier else None
+
     def _onset(self, incident: Incident) -> tuple[int, str]:
         """Where the agent's damage most plausibly started. Everything it changed from here is undone."""
         exposures = [s.entry_seq for s in incident.signals if s.detector == "injection" and s.entry_seq]
@@ -506,6 +598,9 @@ class IncidentManager:
         if bursts:
             rate = any(s.detector == "rate" for s in incident.signals)
             return min(bursts), "start of the " + ("write burst that tripped the rate limit" if rate else "slow run of changes")
+        earlier = self._earlier_changes_to_target(incident)
+        if earlier is not None:
+            return earlier, "first recent change by this agent to the record its blocked call targeted"
         task = next((s.task for s in incident.signals if s.task), None)
         if task:
             for entry in self.core.journal.entries(agent=incident.agent):

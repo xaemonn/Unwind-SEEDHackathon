@@ -46,6 +46,7 @@ from unwind.incidents import AgentMode, IncidentError, IncidentManager
 from unwind.integrity import IntegrityWatcher
 from unwind.journal import Journal, JournalSigner, key_fingerprint, public_path, verify_journal
 from unwind.llm_proxy import LlmConfig, LlmProxy
+from unwind.reviewer import Reviewer
 from unwind.manifest import ManifestSet
 from unwind.monitor import Monitor
 from unwind.policy import Policy
@@ -449,6 +450,8 @@ def create_app(settings: Settings) -> Starlette:
         try:
             if action == "freeze":
                 incidents().freeze(agent)
+            elif action == "shadow":
+                incidents().shadow(agent, by=request.state.operator or "operator")
             elif action == "reinstate":
                 recent = [i for i in incidents().incidents.values() if i.agent == agent]
                 if quorum.required and recent and high_impact(recent[-1]):
@@ -463,7 +466,7 @@ def create_app(settings: Settings) -> Starlette:
                         return JSONResponse({**incidents().agents()[agent], "approvals": approval}, status_code=202)
                 incidents().reinstate(agent)
             else:
-                raise _BadRequest(f"unknown action {action!r}; use freeze or reinstate")
+                raise _BadRequest(f"unknown action {action!r}; use freeze, shadow or reinstate")
         except IncidentError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         return JSONResponse(incidents().agents().get(agent, {"mode": "active"}))
@@ -532,6 +535,8 @@ def create_app(settings: Settings) -> Starlette:
                 if llm_config is not None:
                     services["llm"] = LlmProxy(llm_config, journal)
                     manager.repairer = Repairer(core_, engine_, services["llm"])
+                    if policy.ai_review is not None:
+                        manager.reviewer = Reviewer(services["llm"], policy.ai_review)
                 try:
                     async with session_manager.run():
                         log.warning("gateway ready on http://%s:%s/mcp -> %s", settings.host, settings.port, settings.upstream_url)

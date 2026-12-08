@@ -18,6 +18,9 @@ smart  = ["groq:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b", "gemini:gemini-3.
 fast-a = ["groq:openai/gpt-oss-20b", "groq:qwen/qwen3.8-27b", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b"]
 fast-b = ["groq:qwen/qwen3.8-27b", "groq:openai/gpt-oss-20b", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b"]
 fast-c = ["groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b", "gemini:gemini-3.5-flash-lite", "groq:qwen/qwen3.8-27b"]
+# The AI reviewer asks two model families at once, so one family's blind spot is not the whole answer.
+review-a = ["groq:openai/gpt-oss-120b", "groq:qwen/qwen3.8-27b"]
+review-b = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-20b"]
 
 # Extra request parameters per target (reasoning models: keep thinking short, tokens are scarce).
 [params."groq:openai/gpt-oss-120b"]
