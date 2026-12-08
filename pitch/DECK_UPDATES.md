@@ -42,9 +42,20 @@ Measured in the held-out benchmark (results/RESULTS.md, 200 random days, seeds n
 Also measured: 300 of 300 attack runs (15 kinds) caught, held and undone with 0 other agents' work lost;
 0 false alarms in 6,000 honest calls; orders hidden in business language: word patterns 1 of 8, AI 8 of 8.
 
-Blind attacks (results/BLIND.md): 3 other model families wrote 19 attacks without seeing our rules. Of the 14 that
-did harm, 8 were stopped and fully undone, 1 caught with one refund kept, 5 got through (one quiet in-role step
-each). Put this on the slide as it is: showing what got through is what makes the other numbers believable.
+Blind attacks: three other model families (OpenAI gpt-oss, Alibaba Qwen, Google Gemini) wrote attacks without
+seeing our rules. We publish every round, misses included:
+
+| | Round 1 (before the fix) | Round 2 (fresh plans, after the fix) |
+| --- | --- | --- |
+| Plans that did harm with no guard | 14 | 21 |
+| Stopped and fully undone, every run | 8 (57%) | 13, plus 1 on 2 of 3 runs (64%) |
+| Honest agents wrongly held | 0 | 0 |
+| Honest shop text flagged by the AI | not measured | 0 of 19 |
+
+Round 1 found a gap (harmful text written by an agent that read nothing suspicious); we added a layer for it, and
+round 2 was written after that, so it could not be tuned to. What still gets through is quiet in-role change that
+looks like normal work (small price and stock moves). Put this on the slide as it is: showing what got through is
+what makes the other numbers believable.
 
 Other numbers that are measured: 26 judge tools, 11 attack types, 8-fault red team, standalone receipt checker
 (6 checks, imports none of our code), full test suite passing.

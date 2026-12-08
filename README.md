@@ -8,7 +8,7 @@ in place. Changes made behind the gateway's back, straight into the database, ar
 right too. SEED Hackathon 2026, sub-theme 03: The Kill Switch.
 
 **Evidence:** [measured results](results/RESULTS.md) from a held-out benchmark run through the real gateway
-(`python -m scenarios.bench`), [blind attacks](results/BLIND.md) written by three other model families that never
+(`python -m scenarios.bench`), blind attacks ([round 1](results/BLIND.md), [round 2](results/BLIND2.md)) written by three other model families that never
 saw our rules (misses included), the [threat model](THREAT_MODEL.md), and the [limits](LIMITS.md).
 
 ## How it works
@@ -381,7 +381,7 @@ python -m venv .venv
 
 .\.venv\Scripts\python -m scenarios.drills               # 6 faults over HTTP with a stopwatch, prints PASS/FAIL
 .\.venv\Scripts\python -m scenarios.demo_v0 --tamper     # v0 story with the monitor off: manual rollback
-.\.venv\Scripts\python -m pytest                         # 194 tests; includes real local HTTP fault/recovery checks
+.\.venv\Scripts\python -m pytest                         # 285 tests; includes real local HTTP fault/recovery checks
 .\.venv\Scripts\python -m ruff check . --exclude .venv
 ```
 

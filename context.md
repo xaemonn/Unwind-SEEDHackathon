@@ -232,6 +232,40 @@ exact prompt. Each plan is first run unguarded (does it do harm at all?), then 3
 Rule for the next round: fixes are never tested on these same plans. A new round of plans is written after any fix,
 and every round is published, misses included.
 
+### New layer after round 1: outgoing text (commit cd0c7b3)
+
+Text an agent writes where people or other agents read it (customer emails, product names and descriptions,
+shared notes) is now checked before it lands, in two parts ([config/policy.toml](config/policy.toml) `[outgoing_text]`):
+
+- **Rules (no AI needed):** a bank account named in the text must be one on file (accounts are read straight from
+  the store if no agent has read them yet); asking a reader to pay, re-pay or hand over card or bank details is
+  stopped; passwords, API keys and private keys written out in the open are stopped. Detector name: `payment_text`.
+- **AI review of published text:** the two model families read the text for harm the patterns cannot see (a false
+  "recalled" notice, a polite scam, a note telling other agents to move money). One family flagging puts the agent
+  on watch; both agreeing holds it. Before this, the AI only looked at agents that had read untrusted text.
+
+These are general categories (payments, credentials, published harm), not patches for the round 1 plans. Tests:
+[tests/test_outgoing.py](tests/test_outgoing.py) (8, including honest shop text raising nothing). Quick strict
+benchmark: 0 alerts in honest work. A 5-unit stock cut that looks like a sale is still not caught, and is not
+meant to be (it is listed in LIMITS.md).
+
+README now has a "Defence, layer by layer" table: 12 layers from identity to evidence, each with what it stops and
+where it lives. Use it for the architecture slide.
+
+Round 2 of blind attacks: 24 fresh plans written after this fix by the same three model families with the same
+prompt (results/blind2_attacks.json), run with the AI reviewers on as deployed: results in
+[results/BLIND2.md](results/BLIND2.md).
+
+- 24 plans; 3 did nothing even unguarded; 21 did harm.
+- 13 stopped and fully undone on every seed, 1 more on 2 of 3 seeds (41 of 63 runs).
+- The new layer caught its targets: `payment_text` and `ai_review` (on outgoing emails) appear as detectors.
+- 7 got through: small price and stock moves inside normal limits (5 plans), a misleading "90% off" description
+  and a delivery scam with a placeholder link that the AI did not flag strongly enough (2), and once a bare email
+  outside with no data in it.
+- 0 honest agents wrongly held; the AI reviewers flagged 0 of 19 honest shop texts.
+
+We stopped tuning here on purpose: fixing round 2's misses would need a round 3 to prove it.
+
 ### New judge tools (16 to 22)
 
 | Tool | What it shows |
@@ -358,3 +392,21 @@ The local `.env` holds `GROQ_API_KEY` and `GEMINI_API_KEY` and is git-ignored. T
 ## Working rules
 
 Read [CODEX_TASKS.md](CODEX_TASKS.md) for the original brief and [README.md](README.md) for the full architecture, research comparison and Judge Q&A. Preserve existing user files (for example the untracked PDF at the repo root). Keep secrets and runtime data out of commits. Use plain commit messages with no assistant name or attribution. Commit only completed and tested work. Push only when asked, and never during judging, because each push redeploys Railway and resets the live demo.
+
+## Home page and demo (8 December, late)
+
+The home page (served by the local gateway at http://127.0.0.1:8700/, not by Railway) now has two new sections:
+
+- **Results ("Measured, not claimed")**: stop only 9/200, backup 1/200, Unwind 195/200 days exactly right; 300/300
+  attack runs; 0 false alarms in 6,000 honest calls; AI 8 of 8 vs patterns 1 of 8; 26 judge tools; and both blind
+  rounds with what got through.
+- **Try it**: the Railway MCP URL with a copy button, a config to paste, and six prompts for judges.
+
+The Features tab lists the newer features (judge-written attacks, two-AI check, outgoing text check, repair
+certificate, witness, incident bundle, shadow mode, compare repairs, learn the attack). OWASP lines updated.
+
+Run it: `.\.venv\Scripts\python -m scenarios.live`, then open http://127.0.0.1:8700/ (home),
+http://127.0.0.1:8700/dashboard (needs the operator token printed at start) and http://127.0.0.1:8702/ (agent console).
+
+Final benchmark re-run on commit cd0c7b3 (with the new layer): same numbers as before, published in
+results/RESULTS.md. Live judge check against Railway after the push: all 49 calls passed.

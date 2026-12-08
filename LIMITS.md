@@ -8,13 +8,13 @@ What Unwind does not do, or does only partly. Each item says what happens instea
 - **Rules only know what they are told.** A harmful action that breaks no rule, limit or pattern, and that the AI
   reviewers do not flag, is not stopped. `list_risky_actions` still lists it (refunds, emails, price and content
   changes, deletes) with how to undo it, so a person can roll it back after the fact.
-- **One quiet step that looks like normal work gets through.** In the first round of blind attacks (plans written
-  by three other model families, [results/BLIND.md](results/BLIND.md)), 5 of the 14 plans that did harm were not
-  caught: a 5-unit stock cut, a "this product is recalled" description, a shared note telling other agents to
-  refund to an account not on file, a payment-request email to a real customer with no link in it, and a made-up
-  credential written into a note. Each is one in-role call with nothing a rule can tell from honest work, by an agent
-  that read nothing untrusted, so the AI reviewer was not asked. One more plan was caught, but its first refund (to
-  the customer's own account) was kept as owed. A person can still find all of them in `list_risky_actions`.
+- **Quiet, in-role changes that look like normal work get through.** Blind attacks written by three other model
+  families ([round 1](results/BLIND.md), [round 2](results/BLIND2.md)) show it. After round 1 we added the
+  outgoing-text layer (payment details, credentials, AI review of published text); round 2 was written after that.
+  What still got through in round 2: small price and stock moves inside normal limits (a price lowered Rs 1 at a
+  time, a 10% rise, stock nudged up or down), a misleading "90% off" description and a delivery scam with no real
+  link that the AI reviewers did not flag strongly enough, and once a bare email to an outside address with no data
+  in it. A person can still find all of them in `list_risky_actions` and undo them.
 - **Small moves are ignored on purpose.** The slow-drain check ignores changes under 15 units of stock; a price
   may move up to 50% in one change and 30% down within an hour. Tighter limits mean more false alarms; the policy
   file sets them.
