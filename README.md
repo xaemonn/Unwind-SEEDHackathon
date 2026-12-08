@@ -7,6 +7,10 @@ real system. Its earlier damage is reversed field by field, and every healthy ag
 in place. Changes made behind the gateway's back, straight into the database, are caught and put
 right too. SEED Hackathon 2026, sub-theme 03: The Kill Switch.
 
+**Evidence:** [measured results](results/RESULTS.md) from a held-out benchmark run through the real gateway
+(`python -m scenarios.bench`), [blind attacks](results/BLIND.md) written by three other model families that never
+saw our rules (misses included), the [threat model](THREAT_MODEL.md), and the [limits](LIMITS.md).
+
 ## How it works
 
 ```
@@ -156,7 +160,7 @@ the model itself refused the injected instruction. The gateway still recorded th
 
 The [finale MCP handoff](judge/README.md) has copyable judge config templates, the recommended hosting setup and the external verification command.
 
-`python -m scenarios.judge` serves 25 tools at `/mcp` (Streamable HTTP) with its own sample store, gateway and
+`python -m scenarios.judge` serves 26 tools at `/mcp` (Streamable HTTP) with its own sample store, gateway and
 agents behind it. `railway.json` deploys it from the `Dockerfile` as one replica with `/health` as the check.
 
 Three read-only tools show what a recovery will do before anything changes:

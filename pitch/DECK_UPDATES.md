@@ -32,10 +32,21 @@ Same attack, three ways to recover (from `compare_repair_strategies`):
 | Wrong changes left | stay in the data | 0 | 0 |
 | Healthy work lost | 0 | lost | 0 |
 
-Take the real numbers from the live server during the rehearsal (run `price_damage`, then a healthy restock, then
-`compare_repair_strategies`). Do not write numbers on the slide that were not measured.
+Measured in the held-out benchmark (results/RESULTS.md, 200 random days, seeds never used during development):
 
-Other numbers that are measured: 24 judge tools, 11 attack types, 8-fault red team, standalone receipt checker
+| | Stop the agent only | Restore a backup | Unwind |
+| --- | --- | --- | --- |
+| Days repaired exactly | 9 of 200 | 1 of 200 | 195 of 200 (other 5 flagged, 0 silently wrong) |
+| Days with honest work lost | 0 | 195 of 200 | 0 |
+
+Also measured: 300 of 300 attack runs (15 kinds) caught, held and undone with 0 other agents' work lost;
+0 false alarms in 6,000 honest calls; orders hidden in business language: word patterns 1 of 8, AI 8 of 8.
+
+Blind attacks (results/BLIND.md): 3 other model families wrote 19 attacks without seeing our rules. Of the 14 that
+did harm, 8 were stopped and fully undone, 1 caught with one refund kept, 5 got through (one quiet in-role step
+each). Put this on the slide as it is: showing what got through is what makes the other numbers believable.
+
+Other numbers that are measured: 26 judge tools, 11 attack types, 8-fault red team, standalone receipt checker
 (6 checks, imports none of our code), full test suite passing.
 
 ## Slide 7 (how judges test it): new prompts

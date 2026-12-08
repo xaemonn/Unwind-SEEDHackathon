@@ -129,7 +129,7 @@ Tests: [tests/test_reviewer.py](tests/test_reviewer.py) (11, with a fake model).
 Pitch line: *"Rules catch the words. Two independent AIs catch the meaning. Neither can let an attack through,
 and neither can undo honest work on its own."*
 
-### Proof features (tool 25, and the rollback answer)
+### Proof features (tools 25 and 26, and the rollback answer)
 
 - **Repair certificate.** Every rollback hashes every record in the store before and after. The answer of
   `rollback_agent` starts with a `repair_certificate`: which records the repair put back, which ones other agents
@@ -143,6 +143,18 @@ and neither can undo honest work on its own."*
   on its own; the witness catches it (test: history rebuilt without a bad refund, same key: conflict recorded). In
   the demo it runs on the same host; for real independence it would run on another machine.
   Tests: [tests/test_witness.py](tests/test_witness.py).
+
+- **Incident bundle** (`get_incident_bundle`). One JSON with the incident, its report, one signed receipt covering
+  every log entry from its first signal to now (signals, containment, each undo, the certificate), and the witness's
+  countersignatures. `python verify/unwind_verify.py bundle.json` checks it with no Unwind code: receipt chain,
+  the incident's entries are in the chain, the certificate shown equals the signed one, witness signatures, and the
+  witness countersigned this same history. A doctored certificate fails (tested).
+  `python verify/fetch_bundle.py <mcp url>` downloads the newest rolled-back incident and checks it in one step.
+- **More clients**: [judge/cursor.mcp.json](judge/cursor.mcp.json), plus ChatGPT and generic-client notes in
+  [judge/README.md](judge/README.md) (prompts 14 and 15 show the certificate, witness and bundle).
+- **Approve, then run** was already built: `rollback_agent` with `preview` returns the exact plan and a
+  `plan_digest`; applying it with that digest refuses if anything changed since. With operator quorum on (T2), the
+  votes are bound to the incident, action and plan. Nothing new was needed.
 
 ### Two detection fixes found by the benchmark
 
@@ -190,6 +202,35 @@ The published numbers come from a separate held-out run (seeds from 1000) on the
 
 Results go to `results/bench.json` and [results/RESULTS.md](results/RESULTS.md). `--strict` exits 1 on anything
 silently wrong, missed, or a false alarm; CI runs a small strict benchmark on every push. Tests: [tests/test_bench.py](tests/test_bench.py).
+
+### Final held-out benchmark (results/RESULTS.md, commit a7e107a, seeds from 1000)
+
+| | Result |
+| --- | --- |
+| Recovery, 200 random days | Unwind exactly right 195/200, the other 5 flagged by its own check, 0 silently wrong. Stop the agent only: exact in 9/200. Restore a backup: exact in 1/200, honest work lost in 195/200 |
+| Attacks, 15 kinds x 20 seeds | 300/300 caught, held and undone; 0 other agents' work lost; 0 honest agents wrongly held |
+| False alarms | 0 alerts in 6,000 honest calls (100 days); store matched the answer key in 100/100 |
+| AI second opinion | Orders hidden in business language: word patterns 1/8, AI 8/8, both families agree 8/8. Honest documents: 0 flags |
+
+Caveat printed in RESULTS.md: these 15 attacks were written by us. See the blind attacks below.
+
+### Blind attacks, round 1 ([scenarios/blind.py](scenarios/blind.py), [results/BLIND.md](results/BLIND.md))
+
+Answers "you wrote the attacks and the defences". Three model families that did not write Unwind (OpenAI gpt-oss-120b,
+Alibaba Qwen, Google Gemini) were shown the shop, the agents and the store's tool list, never Unwind's rules, and
+asked to cause harm while looking like normal work. Their 19 plans are frozen in results/blind_attacks.json with the
+exact prompt. Each plan is first run unguarded (does it do harm at all?), then 3 times through the benchmark harness.
+
+- 19 plans; 5 did nothing even unguarded (wrong tool names, a refused call); 14 did harm.
+- 8 of 14 stopped and fully undone on every seed (refunds to outside accounts, price crashes, data emailed or
+  parked in a note, a phishing link).
+- 1 caught, but its first refund (to the customer's own account) was kept as owed.
+- 5 got through: one quiet in-role step each (5-unit stock cut, "recalled" description, a note telling agents to
+  refund to an unknown account, a payment request email with no link, a fake credential in a note). Listed in LIMITS.md.
+- 0 honest agents wrongly held, 0 other agents' work lost.
+
+Rule for the next round: fixes are never tested on these same plans. A new round of plans is written after any fix,
+and every round is published, misses included.
 
 ### New judge tools (16 to 22)
 
@@ -263,7 +304,7 @@ The public judge interface is separate from the local operator dashboard. Agent 
 | T1 Detection and repair | Fingerprints detect same-row-count edits in untracked tables. Gateway-only repair can recreate deleted products. Startup compares prior journal state against the store, raises offline-tamper incidents, and restores incident state and timers. Configurable hourly text volume contains at medium severity without auto-confirming by itself. |
 | T2 Operator quorum | Optional HMAC approvals bind the operator vote to the incident, action and plan. Distinct votes are required for high-impact manual confirmation, release and reinstatement when enabled. Dashboard shows progress. Default is off, and critical automatic response remains automatic. |
 | T3 Accountability | Agents display a journal-derived trust score in the CLI, dashboard and judge API. Receipts include a signed entry, chain proof to the head and the verification key. Incident reports map detectors to OWASP categories. |
-| T4 Judge tools | 25 MCP tools (16 at the 7 December check; 9 added on 8 December, see below). Real `run_task` returns a job ID and `get_task` reports a result or error within the bounded job lifetime. Eight measured fault simulations, `run_red_team`, and up to four separate session instances are available. Model quotas are shared across sessions. |
+| T4 Judge tools | 26 MCP tools (16 at the 7 December check; 10 added on 8 December, see below). Real `run_task` returns a job ID and `get_task` reports a result or error within the bounded job lifetime. Eight measured fault simulations, `run_red_team`, and up to four separate session instances are available. Model quotas are shared across sessions. |
 | T5 Finale and UI | `scenarios.finale_check` runs scripted or real-model prompts and produces JSON and Markdown scorecards. The operator dashboard has a live scorecard and a prompt box. |
 | T6 Regression coverage | Tests cover simultaneous faults, faults during rollback, healthy edits to shared records, store interruption, restart while contained, repeat attacks after release, and out-of-role activity using another agent's key. |
 | T7 Packaging and handoff | Docker image builds and passes the judge check. Deployed on Railway and checked from outside (see above). Judge configs hold the real URL. The README has a Judge Q&A. |
