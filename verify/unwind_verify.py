@@ -1,6 +1,7 @@
 """Check an Unwind receipt without trusting Unwind.
 
     python verify/unwind_verify.py receipt.json [--fingerprint KEY_FINGERPRINT] [--head HEAD_HASH]
+    python verify/unwind_verify.py bundle.json  [--fingerprint KEY_FINGERPRINT]   (from get_incident_bundle)
 
 A receipt is what the judge tool get_receipt returns: one signed log entry, every entry after it up to
 the head of the log, and the public key. This file is written separately from Unwind and imports
@@ -89,9 +90,68 @@ def check(receipt: dict[str, Any], *, fingerprint: str | None = None, head: str 
     return results
 
 
+def witness_signed(checkpoint: dict[str, Any], key: Ed25519PublicKey) -> bool:
+    """A witness checkpoint is signed over the hex of its canonical JSON (without the signature)."""
+    body = json.dumps({k: v for k, v in checkpoint.items() if k != "sig"}, sort_keys=True, separators=(",", ":")).encode()
+    try:
+        key.verify(bytes.fromhex(checkpoint["sig"]), body.hex().encode("ascii"))
+        return True
+    except (InvalidSignature, KeyError, ValueError, TypeError):
+        return False
+
+
+def check_bundle(bundle: dict[str, Any], *, fingerprint: str | None = None) -> list[tuple[str, bool, str]]:
+    """An incident bundle from get_incident_bundle: the receipt checks, then that the incident's own story is in the
+    signed log, the repair certificate is the signed one, and the witness countersigned this history."""
+    results = check(bundle.get("receipt") or {}, fingerprint=fingerprint)
+
+    def add(name: str, ok: bool, detail: str) -> None:
+        results.append((name, ok, detail))
+
+    try:
+        chain = {e["seq"]: e for e in [bundle["receipt"]["entry"], *bundle["receipt"]["proof"]]}
+    except (KeyError, TypeError):
+        add("bundle has a receipt", False, "missing")
+        return results
+    missing = [s for s in bundle.get("key_entries", []) if s not in chain]
+    add("the incident's signals, decisions and undos are in the signed chain", not missing and bool(bundle.get("key_entries")),
+        f"{len(bundle.get('key_entries', []))} entries" if not missing else f"missing: {missing}")
+
+    claimed = ((bundle.get("incident") or {}).get("rollback") or {}).get("certificate")
+    seq = bundle.get("repair_certificate_seq")
+    if claimed is not None or seq is not None:
+        signed = (chain.get(seq) or {}).get("meta", {}).get("certificate")
+        add("the repair certificate shown is the one in the signed log", signed is not None and signed == claimed,
+            f"entry #{seq}")
+        if signed is not None:
+            add("the repair certificate finds no unexplained change", bool(signed.get("ok")), str(signed.get("says", ""))[:120])
+
+    witness = bundle.get("witness")
+    if witness:
+        try:
+            wkey = serialization.load_pem_public_key(str(witness["public_key"]).encode())
+            assert isinstance(wkey, Ed25519PublicKey)
+            wfp = hashlib.sha256(wkey.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).hexdigest()[:16]
+        except Exception:  # noqa: BLE001
+            add("witness key is readable", False, "bad key")
+            return results
+        points = witness.get("checkpoints") or []
+        bad = [c.get("seq") for c in points if c.get("witness_key") != wfp or not witness_signed(c, wkey)]
+        add("every witness checkpoint is signed by the witness", not bad and bool(points), f"{len(points)} checkpoints"
+            if not bad else f"bad: {bad}")
+        conflicts = [c for c in points if "conflict" in c]
+        add("the witness recorded no conflict", not conflicts, conflicts[0]["conflict"] if conflicts else "none")
+        covered = [c for c in points if "conflict" not in c and c.get("seq") in chain]
+        wrong = [c["seq"] for c in covered if chain[c["seq"]].get("hash") != c.get("head_hash")]
+        add("the witness countersigned this same history", bool(covered) and not wrong,
+            f"{len(covered)} checkpoint(s) inside this receipt match" if covered and not wrong
+            else f"differs at {wrong}" if wrong else "no checkpoint falls inside this receipt yet")
+    return results
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check an Unwind receipt without Unwind's code.")
-    parser.add_argument("receipt", type=Path, help="JSON file saved from get_receipt")
+    parser.add_argument("receipt", type=Path, help="JSON file saved from get_receipt or get_incident_bundle")
     parser.add_argument("--fingerprint", help="key fingerprint you trust, from somewhere other than the receipt")
     parser.add_argument("--head", help="log head hash you trust, for example from get_system_health")
     args = parser.parse_args(argv)
@@ -100,7 +160,10 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, json.JSONDecodeError) as exc:
         print(f"FAIL  cannot read receipt: {exc}")
         return 1
-    results = check(receipt, fingerprint=args.fingerprint, head=args.head)
+    if receipt.get("kind") == "unwind-incident-bundle":
+        results = check_bundle(receipt, fingerprint=args.fingerprint)
+    else:
+        results = check(receipt, fingerprint=args.fingerprint, head=args.head)
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'}  {name}  ({detail})")
     passed = all(ok for _, ok, _ in results)

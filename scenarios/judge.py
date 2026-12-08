@@ -563,6 +563,34 @@ def create_server(system: System) -> FastMCP:
         return await (system.control.cert_in if cert_in else system.control.incident_report)(incident_id.strip().upper())
 
     @tool(READ)
+    async def get_incident_bundle(incident_id: str) -> dict[str, Any]:
+        """Everything needed to check an incident offline, in one JSON: the incident and its report, one signed receipt
+        covering every log entry from the incident's first signal to now (signals, containment, each undo, the repair
+        certificate), and the independent witness's countersignatures. Save it and run
+        `python verify/unwind_verify.py bundle.json`: no Unwind code is needed to check it."""
+        incident_id = incident_id.strip().upper()
+        if not INCIDENT_ID.match(incident_id):
+            raise ToolError(f"{incident_id!r} is not an incident id. They look like INC-0001; get_alerts lists them.")
+        incident = await system.control.incident(incident_id)
+        seqs = [x["seq"] for x in incident["signals"] if x.get("seq")] + [incident["opened_seq"]]
+        first = min(s for s in seqs if s)
+        rows = await system.control.journal(since=first, limit=5000)
+        finished = (incident.get("rollback") or {}).get("finished_seq")
+        key_entries = sorted({r["seq"] for r in rows if r["meta"].get("incident") == incident_id}
+                             | {x["seq"] for x in incident["signals"] if x.get("seq")} | ({finished} if finished else set()))
+        async with httpx.AsyncClient(timeout=10) as http:
+            try:
+                witness = {"public_key": (await http.get(f"{system.witness}/key")).text,
+                           "checkpoints": (await http.get(f"{system.witness}/checkpoints")).json()["checkpoints"]}
+            except httpx.HTTPError:
+                witness = None
+        return {"kind": "unwind-incident-bundle", "version": 1, "incident": incident,
+                "report_markdown": await system.control.incident_report(incident_id),
+                "key_entries": key_entries, "repair_certificate_seq": finished,
+                "receipt": await system.control.receipt(first), "witness": witness,
+                "check_with": "python verify/unwind_verify.py bundle.json --fingerprint <journal key you trust>"}
+
+    @tool(READ)
     async def list_agent_tools(agent: str) -> dict[str, Any]:
         """List the store actions an agent can call with do_agent_action, with the inputs each one needs."""
         await known(agent)

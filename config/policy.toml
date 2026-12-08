@@ -27,9 +27,10 @@ timeout_seconds = 12
 
 # Actions that cannot be undone (emails, tools with no undo) draw on a small hourly allowance per agent.
 # Reversible work is unlimited: Unwind can take it back. Past the allowance, the agent is moved to its sandbox
-# and the rest wait for a person.
+# and the rest wait for a person. 30 an hour: the benchmark showed an honest fulfilment agent sending shipping
+# emails can pass 10 an hour.
 [irreversible]
-per_hour = 10
+per_hour = 30
 
 # Default write limits for every agent (writes = state-changing calls, sandboxed ones included).
 [limits]

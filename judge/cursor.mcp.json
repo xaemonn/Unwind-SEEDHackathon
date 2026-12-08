@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "unwind": {
+      "url": "https://seed-production-75a76f39.up.railway.app/mcp",
+      "headers": {
+        "X-Session": "judge-02"
+      }
+    }
+  }
+}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import time
@@ -136,6 +137,18 @@ async def _jobs(url: str) -> None:
                 break
             await anyio.sleep(0.5)
         assert witnessed["ok"] and witnessed["signatures_valid"] and not witnessed["mismatched"]
+        from verify.unwind_verify import check_bundle
+        for _ in range(40):  # wait for a countersignature that covers the refund incident
+            bundle = await call("get_incident_bundle", incident_id=refund["id"])
+            if check_bundle(bundle)[-1][1]:
+                break
+            await anyio.sleep(0.5)
+        results = check_bundle(bundle)
+        assert all(ok for _, ok, _ in results), [r for r in results if not r[1]]
+        forged = json.loads(json.dumps(bundle))
+        forged["incident"]["rollback"]["certificate"]["unexplained_changes"] = []
+        forged["incident"]["rollback"]["certificate"]["says"] = "all fine"
+        assert not all(ok for _, ok, _ in check_bundle(forged))  # a doctored certificate no longer matches the log
         task = await call("run_task", request="Which winter products do we sell?", compromised=True)
         assert "done" in await call("get_task", task_id=task["task_id"])
         for name, args in (("quarantine_agent", {"agent": "nobody"}), ("get_task", {"task_id": "nope"}),

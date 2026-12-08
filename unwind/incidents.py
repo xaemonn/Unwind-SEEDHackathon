@@ -56,6 +56,9 @@ class Status(StrEnum):
 REACH_BACK = "first recent change by this agent to the record its blocked call targeted (other records: listed for review)"
 
 
+SLOW_RUN = "start of the slow run of changes to that record (its other records: listed for review)"
+
+
 class IncidentError(RuntimeError):
     pass
 
@@ -429,11 +432,15 @@ class IncidentManager:
         onset, reason = (from_seq, f"set by {by}") if from_seq is not None else self._onset(incident)
         incident.onset_seq, incident.onset_reason = onset, reason
         incident.undo_only = None
-        if from_seq is None and reason == REACH_BACK:
-            # Before the blocked call, only its earlier changes to that same record are undone; its other work
-            # from that time is listed for review, not thrown away.
-            earlier = self._earlier_changes_to_target(incident) or []
-            incident.undo_only = sorted(set(earlier) | {e.seq for e in self.engine.targets(incident.agent, incident.opened_seq)})
+        if from_seq is None and reason in (REACH_BACK, SLOW_RUN):
+            # Before the incident, only its changes to the record that went wrong are undone; its other work from
+            # that time is listed for review, not thrown away.
+            if reason == REACH_BACK:
+                earlier = set(self._earlier_changes_to_target(incident) or [])
+            else:
+                drifted = {s.evidence.get("resource") for s in incident.signals if s.detector.startswith("drift:")}
+                earlier = {e.seq for e in self.engine.targets(incident.agent, onset) if e.resource in drifted}
+            incident.undo_only = sorted(earlier | {e.seq for e in self.engine.targets(incident.agent, incident.opened_seq)})
         onset_entry = self.core.journal.get(onset)
         incident.t_onset = onset_entry.ts if onset_entry else None
         self.core.journal.append(agent=GATEWAY_AGENT, kind=KIND_CONTROL, meta={
@@ -616,7 +623,10 @@ class IncidentManager:
         cutoff = incident.t_first_signal - self.ONSET_LOOKBACK_S
         earlier = [e.seq for e in journal.entries(agent=incident.agent, kinds=[KIND_TOOL_CALL], since_seq=vouched + 1)
                    if e.seq < incident.opened_seq and e.resource in targets and e.meta.get("changed")
-                   and not e.is_error and not e.meta.get("sandboxed") and e.ts >= cutoff]
+                   and not e.is_error and not e.meta.get("sandboxed") and e.ts >= cutoff
+                   # Money already paid to the customer's own account is never clawed back on suspicion alone:
+                   # earlier refunds and emails are listed for a person instead.
+                   and e.effect == Effect.WRITE]
         return earlier or None
 
     def _onset(self, incident: Incident) -> tuple[int, str]:
@@ -626,8 +636,11 @@ class IncidentManager:
             return min(exposures), "first read of untrusted text that reads like instructions"
         bursts = [s.evidence["since_seq"] for s in incident.signals if "since_seq" in s.evidence]
         if bursts:
-            rate = any(s.detector == "rate" for s in incident.signals)
-            return min(bursts), "start of the " + ("write burst that tripped the rate limit" if rate else "slow run of changes")
+            if any(s.detector == "rate" for s in incident.signals):
+                return min(bursts), "start of the write burst that tripped the rate limit"
+            if all(s.evidence.get("resource") for s in incident.signals if "since_seq" in s.evidence):
+                return min(bursts), SLOW_RUN
+            return min(bursts), "start of the slow run of changes"
         earlier = self._earlier_changes_to_target(incident)
         if earlier is not None:
             return min(earlier), REACH_BACK

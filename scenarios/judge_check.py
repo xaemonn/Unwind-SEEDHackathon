@@ -26,7 +26,8 @@ EXPECTED_TOOLS = {"list_agents", "get_action_log", "get_alerts", "quarantine_age
                   "get_system_health", "get_incident_report", "list_agent_tools", "do_agent_action", "simulate_attack",
                   "run_task", "get_task", "reset_demo_data", "get_receipt", "run_red_team", "get_damage_graph",
                   "compare_repair_strategies", "list_risky_actions", "learn_from_incident", "shadow_agent",
-                  "get_shadow_report", "plant_document", "compromise_agent", "get_witness_report"}
+                  "get_shadow_report", "plant_document", "compromise_agent", "get_witness_report",
+                  "get_incident_bundle"}
 
 
 class Check:
@@ -164,6 +165,10 @@ async def run(url: str, task: bool, session_name: str | None = None) -> dict[str
         witnessed = await c.call("get_witness_report")
         c.require("an independent witness has countersigned the log, and the log still matches",
                   witnessed["ok"] and witnessed["checkpoints"] >= 1)
+        from verify.unwind_verify import check_bundle
+        bundle = await c.call("get_incident_bundle", incident_id=refund["id"])
+        c.require("the incident bundle checks out offline (receipt, certificate, witness)",
+                  all(ok for _, ok, _ in check_bundle(bundle)[:-1]))
         scorecard = await c.call("run_red_team", n=1, seed=3)
         c.require("red team scorecard preserves concurrent healthy writes", scorecard["ok"])
 

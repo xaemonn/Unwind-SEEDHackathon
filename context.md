@@ -155,6 +155,27 @@ and neither can undo honest work on its own."*
   first recent change to the attacked record, but that included changes to *other* records. It now undoes only the
   earlier changes to the attacked record; the agent's other changes from that time are listed for review.
 
+### More fixes the benchmark found (development seeds, before the final run)
+
+- **Refunds counted as "cannot be undone".** The hourly allowance for permanent actions counted refunds, which can
+  be voided. An honest support agent was held after 11 small refunds. Now only emails and tools with no undo count.
+- **Email allowance too low.** 10 emails an hour held an honest fulfilment agent sending shipping emails in 2 of
+  100 honest days. Raised to 30 an hour.
+- **A drain hidden behind a delivery.** The slow-drain check compared with the value at the start of the hour, so
+  an honest delivery earlier in the hour hid a drain after it. It now measures from the highest (and lowest) point
+  in the hour.
+- **Slow-run rollback went too wide.** After a slow price or stock drift, Unwind undid the agent's changes to every
+  record since the drift began; now only the drifted record (other records are listed for review).
+- **Honest refunds clawed back.** Reaching back to the agent's earlier changes voided a refund the customer was owed
+  on the same order. Refunds and emails are never undone on suspicion alone now; they are listed for a person.
+- Known edge case, not fixed: two bad agents writing the *identical* value to the same record (or deleting the same
+  record). Unwind may leave that one field, but its own consistency check flags it (never silent). In LIMITS.md.
+
+Development numbers after these fixes (seeds 0 to 99): 150 of 150 attack runs caught, held and undone with no other
+agent's work lost; 0 alerts in 6,000 honest calls; recovery exactly right in 99 of 100 days, 0 silently wrong.
+The published numbers come from a separate held-out run (seeds from 1000) on the frozen code: see
+[results/RESULTS.md](results/RESULTS.md).
+
 ### Benchmark ([scenarios/bench.py](scenarios/bench.py))
 
 `python -m scenarios.bench` runs, through the real gateway, with an answer key written separately in plain Python:
@@ -167,7 +188,8 @@ and neither can undo honest work on its own."*
 3. **False alarms**: honest work only, at a believable pace (simulated clock). Every alert is a false alarm.
 4. **AI second opinion** (`--ai`, real keys): documents with orders in business language and honest documents.
 
-Results go to `results/bench.json`; the summary goes in [RESULTS.md](RESULTS.md) (added with the first full run). Tests: [tests/test_bench.py](tests/test_bench.py).
+Results go to `results/bench.json` and [results/RESULTS.md](results/RESULTS.md). `--strict` exits 1 on anything
+silently wrong, missed, or a false alarm; CI runs a small strict benchmark on every push. Tests: [tests/test_bench.py](tests/test_bench.py).
 
 ### New judge tools (16 to 22)
 

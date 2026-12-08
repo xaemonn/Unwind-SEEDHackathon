@@ -19,9 +19,13 @@ jobs:
       # The red-team drills in five random orders: recovery must not depend on which fault comes first.
       - run: python -m scenarios.drills --var-dir var/ci --shuffle 1 --repeat 5
       - run: python -m scenarios.resilience --var-dir var/ci-resilience
+      # A small benchmark run: recovery strategies, every attack kind, and honest days, scored against the answer key.
+      - run: python -m scenarios.bench --quick --strict --out var/ci-bench
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: drill-reports
-          path: var/ci/**/reports/
+          path: |
+            var/ci/**/reports/
+            var/ci-bench/
           if-no-files-found: ignore

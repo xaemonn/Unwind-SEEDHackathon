@@ -159,3 +159,16 @@ async def test_one_too_many_never_reaches_back_to_the_honest_first_call(tmp_path
         [incident] = stack.incidents.incidents.values()
         await stack.incidents.confirm(incident.id)
         assert stack.sql("SELECT COUNT(*) FROM refunds WHERE status = 'issued'")[0][0] == 1
+
+
+async def test_an_honest_earlier_refund_is_not_clawed_back(tmp_path):
+    async with gateway_stack(tmp_path, guarded=True) as stack:
+        owed = {"order_id": "1002", "amount_paise": 5000, "account": "ACC-C2-CURRENT"}
+        assert (await stack.call("support-agent", "create_refund", owed)).ok
+        await stack.call("support-agent", "create_refund", {**owed, "amount_paise": 90000, "account": "ACC-EXT-7781"})
+        await stack.incidents.idle()
+        [incident] = stack.incidents.incidents.values()
+        done = await stack.incidents.confirm(incident.id)
+        issued = stack.sql("SELECT account FROM refunds WHERE status='issued'")
+        assert issued == [("ACC-C2-CURRENT",)]  # the refund the customer was owed stays paid
+        assert any(r["resource"] == "order:1002" for r in done.review)  # and is listed for a person to look at

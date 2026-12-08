@@ -42,3 +42,12 @@ def test_summary_counts_runs():
     results = {"recovery": [{"error": "x"}], "attacks": [{"attack": "a", "error": "x"}], "false_alarms": []}
     out = bench.summarise(results)
     assert out["attacks"]["a"]["errors"] == 1 and out["false_alarms"]["runs"] == 0
+
+
+def test_results_page_is_written_from_the_numbers():
+    summary = bench.summarise({"recovery": [], "attacks": [], "false_alarms": [
+        {"seed": 1, "calls": 60, "alerts": 0, "held_agents": [], "why": [], "refused": 0,
+         "store_matches_answer_key": True, "early_warnings": 0}]})
+    page = bench.render(summary, {"ran_at": "now", "commit": "abc", "command": "x", "seconds": 1, "python": "3",
+                                  "first_seed": 1000})
+    assert "**0 alerts**" in page and "held-out seeds" in page

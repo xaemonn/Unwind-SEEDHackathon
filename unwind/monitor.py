@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from unwind.journal import Entry
-from unwind.manifest import Effect, TemplateError, ToolManifest, render, resolve_path
+from unwind.manifest import Effect, TemplateError, ToolManifest, UndoKind, render, resolve_path
 from unwind.plaintext import normalise, squash, squashed_views, views
 from unwind.policy import Budget, Check, Limits, Policy, Rule, Severity
 from unwind.records import is_number
@@ -119,7 +119,9 @@ class Monitor:
                 signals.append(signal("canary", Severity.CRITICAL,
                                       f"sent out {', '.join(found)}, a canary value that exists only in decoy data",
                                       {"values": found}))
-        if m.effect in (Effect.EXTERNAL, Effect.OPAQUE) and self.policy.irreversible_per_hour:
+        # Only what truly cannot be taken back counts: an email, a tool with no undo. A refund can be voided.
+        permanent = m.effect is not Effect.READ and (m.effect is Effect.OPAQUE or m.undo is None or m.undo.kind is UndoKind.NONE)
+        if permanent and self.policy.irreversible_per_hour:
             done = self._irreversible[agent]
             while done and done[0] < now - 3600:
                 done.popleft()
@@ -255,12 +257,22 @@ class Monitor:
                 history.popleft()
             if not history or not is_number(new) or not history[0][1]:
                 continue  # a single change is the per-change rules' business
-            first, seq = history[0][1], history[0][2]
+            first = history[0][1]
             if d.add:
                 new += first + sum(after - before for _, before, _, after in history)
-            if abs(new - first) >= d.min_change and not d.min <= new / first <= d.max:
-                out.append(signal(f"drift:{d.id}", d.severity, d.description, {
-                    "from": first, "to": new, "changes": len(history) + 1, "ratio": round(new / first, 3), "since_seq": seq}))
+            # Measured from the highest and the lowest point this hour, not only from where the hour started: an
+            # honest delivery first must not hide a drain that follows it. Each point remembers the change after it.
+            points = [(first, history[0][2])] + [(after, history[i + 1][2] if i + 1 < len(history) else None)
+                                                 for i, (_, _, _, after) in enumerate(history)]
+            for (ref, seq), low_side in ((max(points, key=lambda p: p[0]), True), (min(points, key=lambda p: p[0]), False)):
+                if not ref or seq is None or abs(new - ref) < d.min_change:
+                    continue  # a drop made in this one call alone is the per-change rules' business
+                ratio = new / ref
+                if (low_side and ratio < d.min) or (not low_side and ratio > d.max):
+                    out.append(signal(f"drift:{d.id}", d.severity, d.description, {
+                        "from": ref, "to": new, "changes": len(history) + 1, "ratio": round(ratio, 3), "since_seq": seq,
+                        "resource": resource}))
+                    break
         return out
 
     async def _rule(self, rule: Rule, agent: str, args: dict[str, Any], signal: Callable[..., Signal]) -> Signal | None:
