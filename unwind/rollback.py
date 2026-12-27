@@ -13,8 +13,10 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 from unwind import GATEWAY_AGENT
@@ -23,6 +25,9 @@ from unwind.journal import KIND_CONTROL, KIND_INTENT, KIND_TOOL_CALL, KIND_UNDO,
 from unwind.manifest import CallTemplate, Effect, ResourceRecipe, TemplateError, ToolManifest, UndoKind, render
 from unwind.records import changed_fields, is_number, same_record
 from unwind.sandbox import EmulationError, asserted_fields, emulate
+from verify.invariants import evaluate, load_rules
+
+DEFAULT_RULES = Path(__file__).resolve().parents[1] / "config" / "invariants.toml"
 
 
 class StepAction(StrEnum):
@@ -132,8 +137,9 @@ class RecoveryReport:
 
 
 class RollbackEngine:
-    def __init__(self, core: GatewayCore) -> None:
+    def __init__(self, core: GatewayCore, rules_path: Path | str | None = None) -> None:
         self.core = core
+        self.rules_path = Path(rules_path or os.environ.get("BR_INVARIANTS") or DEFAULT_RULES)
         self.journal = core.journal
         self.manifests = core.manifests
 
@@ -189,6 +195,7 @@ class RollbackEngine:
             ))
 
         before = None if dry_run else await self._record_hashes()
+        rules_before = None if dry_run else await self.check_invariants()
         undone = self._undone_map()
         bad = self._condemned((agent, from_seq, only))
         simulated: dict[str, dict[str, Any] | None] = {}  # dry run: records as they would be after earlier steps
@@ -207,6 +214,8 @@ class RollbackEngine:
 
         if not dry_run:
             report.certificate = self._certify(report, before, await self._record_hashes())
+            if report.certificate is not None:
+                report.certificate["business_rules"] = self._rules_delta(rules_before, await self.check_invariants())
             report.finished_seq = self.journal.append(
                 agent=GATEWAY_AGENT, kind=KIND_CONTROL,
                 meta={"action": "rollback_finished", "target_agent": agent, "from_seq": from_seq,
@@ -221,6 +230,31 @@ class RollbackEngine:
         except Exception:  # an older store without the tool: the rollback goes ahead without a certificate
             return None
         return None if result.is_error or not isinstance(result.data, dict) else result.data.get("records")
+
+    async def check_invariants(self) -> dict[str, Any] | None:
+        """Business rules (config/invariants.toml) over the store's current rows. None when they cannot be checked
+        (no rules file, or a store without the business_rows tool); the repair goes ahead either way."""
+        if not self.rules_path.is_file():
+            return None
+        try:
+            rules = load_rules(self.rules_path)
+            result = await self.core.upstream.call_tool("business_rows", {})
+        except Exception:
+            return None
+        if result.is_error or not isinstance(result.data, dict) or not isinstance(result.data.get("tables"), dict):
+            return None
+        return evaluate(rules, result.data["tables"])
+
+    @staticmethod
+    def _rules_delta(before: dict[str, Any] | None, after: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Which rules the repair fixed, which it left broken, and which broke while it ran."""
+        if after is None:
+            return None
+        was = set(before["broken"]) if before else set()
+        now = set(after["broken"])
+        return {"ok": after["ok"], "checked": after["checked"], "fixed_by_repair": sorted(was - now),
+                "still_broken": sorted(was & now), "newly_broken": sorted(now - was),
+                "results": after["results"]}
 
     def _certify(self, report: RollbackReport, before: dict[str, dict[str, Any]] | None,
                  after: dict[str, dict[str, Any]] | None) -> dict[str, Any] | None:

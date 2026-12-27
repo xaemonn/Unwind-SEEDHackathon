@@ -25,7 +25,7 @@ unwind = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
 network = ["*.html", "*.toml"]
 
 [tool.setuptools.packages.find]
-include = ["unwind*", "store*", "agents*", "network*", "scenarios*"]
+include = ["unwind*", "store*", "agents*", "network*", "scenarios*", "verify*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

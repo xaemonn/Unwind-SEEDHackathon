@@ -91,6 +91,14 @@ def build_server(
                     out[f"{prefix}:{rec[key]}"] = item
         return {"records": out}
 
+    @mcp.tool()
+    def business_rows() -> dict[str, Any]:
+        """Every row of the business tables, for checking business rules (config/invariants.toml). Gateway only."""
+        with db.tx() as conn:
+            return {"tables": {table: [dict(zip([c[1] for c in conn.execute(f"PRAGMA table_info({table})")], tuple(row), strict=True))
+                                       for row in conn.execute(f"SELECT * FROM {table}")]  # noqa: S608 - fixed names
+                               for table in ("products", "customers", "orders", "refunds")}}
+
     # ------------------------------------------------------------------ products
     @mcp.tool()
     def restore_product(record: dict[str, Any]) -> dict[str, Any]:

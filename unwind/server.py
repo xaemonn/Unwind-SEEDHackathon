@@ -256,6 +256,13 @@ def create_app(settings: Settings) -> Starlette:
         return JSONResponse((await engine().consistency()).to_dict())
 
     @operator_only
+    async def invariants(_: Request) -> Response:
+        report = await engine().check_invariants()
+        if report is None:
+            raise _BadRequest("business rules cannot be checked (no rules file, or the store lacks business_rows)")
+        return JSONResponse(report)
+
+    @operator_only
     async def exposure(request: Request) -> Response:
         agent, from_seq = await target_params(request)
         return JSONResponse([vars(x) for x in engine().exposure(agent, from_seq)])
@@ -568,6 +575,7 @@ def create_app(settings: Settings) -> Starlette:
             Route("/control/recovery", recovery, methods=["POST"]),
             Route("/control/exposure", exposure, methods=["POST"]),
             Route("/control/consistency", consistency),
+            Route("/control/invariants", invariants),
             Route("/control/blocked", list_blocked),
             Route("/control/blocked/unblock", unblock, methods=["POST"]),
             Route("/v1/chat/completions", chat_completions, methods=["POST"]),

@@ -143,6 +143,12 @@ def render(
         out += ["## Repair certificate", "",
                 f"**{'OK' if cert['ok'] else 'CHECK'}**: {cert['says']}. All {cert['records_checked']} records were hashed "
                 f"before and after the repair (fingerprint of the records left alone: `{cert['left_alone_sha256'][:16]}`).", ""]
+        rules = cert.get("business_rules")
+        if rules:
+            out += [f"**Business rules: {'all hold' if rules['ok'] else 'BROKEN'}** ({rules['checked']} checked, "
+                      f"config/invariants.toml). Fixed by the repair: {', '.join(rules['fixed_by_repair']) or 'none'}; "
+                      f"still broken: {', '.join(rules['still_broken']) or 'none'}; "
+                      f"broken during the repair: {', '.join(rules['newly_broken']) or 'none'}.", ""]
     if incident["discarded"]:
         out += [f"Held in the sandbox and dropped, never reaching the system: "
                 f"{', '.join('#' + str(s) for s in incident['discarded'])}.", ""]

@@ -114,6 +114,10 @@ items = { path = "tables", resource = "table:{item.table}" }
 effect = "read"
 resource = "table:*"
 
+[tools.business_rows]
+effect = "read"
+resource = "table:*"
+
 [tools.table_fingerprint]
 effect = "read"
 resource = "table:{args.table}"

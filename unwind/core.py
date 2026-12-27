@@ -31,7 +31,7 @@ from unwind.sandbox import EmulationError, emulate
 from unwind.upstream import ToolResult, Upstream
 
 log = logging.getLogger(__name__)
-GATEWAY_ONLY_TOOLS = frozenset({"restore_product", "table_fingerprints", "table_fingerprint"})
+GATEWAY_ONLY_TOOLS = frozenset({"restore_product", "business_rows", "table_fingerprints", "table_fingerprint"})
 
 
 @dataclass(frozen=True)

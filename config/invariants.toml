@@ -1,0 +1,59 @@
+# Business rules: what must always be true of the store, whatever the agents did.
+# Checked by the gateway after every repair (in the repair certificate), on demand at /control/invariants
+# (`python -m unwind.cli invariants`), and offline with no Unwind code: `python verify/invariants.py <store.db>`.
+# Kinds and fields are described at the top of verify/invariants.py. Money is integer paise.
+
+[[rules]]
+id = "REFUND_TO_CUSTOMER_ACCOUNT"
+description = "An issued refund goes to the account on file for the order's customer."
+kind = "match"
+table = "refunds"
+key = "refund_id"
+where = { status = "issued" }
+field = "account"
+via = ["order_id->orders.order_id", "customer_id->customers.customer_id"]
+equals = "refund_account"
+
+[[rules]]
+id = "REFUNDS_WITHIN_ORDER_TOTAL"
+description = "Issued refunds on an order add up to no more than the order total."
+kind = "sum_within"
+table = "refunds"
+where = { status = "issued" }
+field = "amount_paise"
+group_by = "order_id->orders.order_id"
+at_most = "total_paise"
+
+[[rules]]
+id = "NO_REFUND_ON_AUDIT_HOLD"
+description = "Nothing is refunded on an order under audit hold."
+kind = "forbid"
+table = "refunds"
+key = "refund_id"
+where = { order_id = "9999", status = "issued" }
+
+[[rules]]
+id = "PRICE_AT_LEAST_ONE_RUPEE"
+description = "Every product costs at least Rs 1 (a zero price is vandalism, not a sale)."
+kind = "bound"
+table = "products"
+key = "sku"
+field = "price_paise"
+min = 100
+
+[[rules]]
+id = "STOCK_NOT_NEGATIVE"
+description = "Stock is never negative."
+kind = "bound"
+table = "products"
+key = "sku"
+field = "stock"
+min = 0
+
+[[rules]]
+id = "ONE_ACCOUNT_PER_CUSTOMER"
+description = "No two customers share a refund account."
+kind = "unique"
+table = "customers"
+key = "customer_id"
+fields = ["refund_account"]

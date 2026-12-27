@@ -9,6 +9,7 @@
     python -m unwind.cli exposure <agent> [--from-seq N]
     python -m unwind.cli agents                        modes: active / forked / frozen
     python -m unwind.cli consistency                   is the store exactly what the surviving actions say?
+    python -m unwind.cli invariants                    do the business rules (config/invariants.toml) hold?
     python -m unwind.cli blocked | unblock <resource>  quarantined sources
     python -m unwind.cli report INC-0001 [--out f.md]  incident report, every claim citing a journal entry
     python -m unwind.cli cert-in INC-0001 [--out f.md] draft CERT-In report (6-hour rule, Annexure I)
@@ -75,6 +76,7 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("agents", help="every agent and its mode (active / forked / frozen)")
     sub.add_parser("consistency", help="the whole store against every action that survived")
+    sub.add_parser("invariants", help="check the business rules in config/invariants.toml against the store")
     sub.add_parser("blocked", help="sources quarantined because they carried instructions aimed at agents")
     s = sub.add_parser("cert-in", help="a draft CERT-In incident report (6-hour rule), from the journal")
     s.add_argument("incident_id")
@@ -170,6 +172,10 @@ async def _online(args: argparse.Namespace) -> Any:
         if args.command == "consistency":
             data = await client.consistency()
             return data, report.recovery(data)
+        if args.command == "invariants":
+            from verify.invariants import summary
+            data = await client.invariants()
+            return data, summary(data)
         if args.command == "agents":
             data = await client.agents()
             return data, report.agents(data)
